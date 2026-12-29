@@ -1,0 +1,180 @@
+﻿RA-Free.exe 로그 확인 방법
+==========================
+
+1. 로그 파일 열기
+
+RA-Free.exe를 더블클릭하면 자동으로 기록이 시작됩니다.
+별도로 PowerShell이나 FastAPI 서버를 실행할 필요가 없습니다.
+
+  ① 파일 탐색기에서 RA-Free.exe가 있는 폴더를 엽니다.
+  ② logs 폴더로 들어갑니다.
+     현재 위치  R:\project\RA\RA-Free\logs
+  ③ 문제가 발생한 날짜의 파일을 마우스 오른쪽 버튼으로 클릭하고
+     '연결 프로그램'에서 메모장을 선택합니다.
+
+  app-2026-12-29.log     일반 기록 예시. 실행 단계와 소요 시간을 확인합니다.
+  error-2026-12-29.log   오류 기록 예시. 실패한 단계와 원인을 확인합니다.
+
+날짜는 PC의 현지 날짜입니다. 오류가 없으면 해당 날짜의 error 파일이
+없을 수 있습니다. 이 안내서만 .txt이고 실제 기록은 .log 파일입니다.
+
+
+2. 오류 발생 시 가장 빠르게 찾는 방법
+
+  ① 대화 화면이나 오류 창에 오류가 표시되면 시간과 대괄호 안의 번호를 복사하거나 적어 둡니다.
+     예시  [MODEL_TIMEOUT / a1b2c3d4e5f6]
+
+  ② 당일 error 파일을 메모장에서 열고 Ctrl+F를 누릅니다.
+     위 예시에서는 a1b2c3d4e5f6 만 검색합니다.
+
+  ③ 같은 번호를 당일 app 파일에서도 검색합니다.
+     하나의 요청에 발생한 여러 단계가 같은 request_id로 연결됩니다.
+     자정을 넘긴 요청이면 전날과 다음 날 파일도 확인합니다.
+
+  ④ 번호가 없으면 발생 시각 전후의 event, code, exception을 확인합니다.
+     실행 파일이 Python을 시작하지 못했다면 error 파일만 남을 수 있습니다.
+     열어 둔 메모장에 최신 내용이 안 보이면 파일을 닫았다가 다시 엽니다.
+
+
+3. 한 줄 읽는 법
+
+로그는 UTF-8 JSON 형식이며 한 줄이 이벤트 하나입니다. 아래는 설명용 예시입니다.
+
+{"time":"2026-12-29T11:42:10.123+09:00","request_id":"a1b2c3d4e5f6","event":"inference.failed","level":"ERROR","code":"MODEL_TIMEOUT","duration_ms":240012}
+
+위 예시는 모델이 응답하기까지 약 240초를 기다린 뒤 시간 초과가 발생한 경우입니다.
+
+  time          발생 시각과 시간대
+  level         INFO 일반 기록 / ERROR 오류 기록
+  request_id    한 요청을 추적하는 번호
+  event         처리 단계와 결과
+  code          오류 분류
+  duration_ms   해당 단계의 경과 시간. 1,000ms = 1초
+  provider      AI 제공자. 현재 실행 파일은 ollama 사용
+  exception     예외 종류
+  cause         원인이 된 예외 종류
+  location      오류가 발생한 소스 파일명과 줄 번호
+  status        모델 서버 또는 API의 HTTP 응답 코드
+  pid           실행 프로세스 번호
+
+이벤트에 따라 일부 항목은 생략됩니다.
+
+
+4. 실행 단계 읽기
+
+  desktop.load     대화방 목록과 이전 대화 불러오기
+  desktop.send     질문 전송부터 결과 반환까지
+  context          지침, 기억, 이전 대화와 토큰 예산 구성
+  inference        AI 모델 호출과 답변 생성
+  storage          질문, 답변, 사용량 DB 저장
+  desktop.bridge   실행 파일과 Python 사이의 통신
+
+.start는 시작, .done은 완료, .failed는 실패입니다.
+실패한 요청도 성공한 중간 단계와 시작 시각은 app 파일에 남습니다.
+같은 오류가 inference.failed와 desktop.failed에 각각 기록될 수 있습니다.
+오류 줄 수와 실패한 요청 수는 다를 수 있습니다.
+
+예시  inference.done 다음에 storage.failed가 있다면 모델은 답변을 생성했고
+      DB에 저장하는 과정에서 실패한 것입니다. DB 상태부터 확인하세요.
+
+
+5. 오류 코드별 확인 사항
+
+  PYTHON_START       RA-Free.exe와 같은 폴더의 .venv\Scripts\python.exe 확인
+  DESKTOP_BRIDGE     desktop_bridge.py, ra_free 폴더, Python 패키지 확인
+  OLLAMA_START       시작 메뉴에서 Ollama를 실행하고 다시 시도
+  MODEL_CONNECTION   Ollama 실행 여부와 로컬 11434 포트 확인
+  MODEL_TIMEOUT      모델 로딩과 GPU·메모리 사용량 확인 후 짧은 질문으로 재시도
+  MODEL_NOT_FOUND    설치된 모델과 .env의 OLLAMA_MODEL 이름 확인
+                     현재 기본값은 qwen3:4b-instruct
+  MODEL_RESPONSE     모델 응답 형식 또는 빈 답변 확인
+  MODEL_HTTP         status 숫자로 모델 서버 오류 확인
+  DATABASE           data 폴더 권한, 디스크 여유, DB 잠금 여부 확인
+                     원본 ra_free.db를 임의로 삭제하지 마세요.
+  CONTEXT_LIMIT      긴 지침 또는 질문을 줄이거나 나누어 전송
+  CONFIG_OR_INPUT    .env 설정, 대화방 이름, 입력값 확인
+  LOOKUP             요청한 대상이 실제로 존재하는지 확인
+  IO                 파일 경로, 접근 권한 또는 입출력 상태 확인
+  INTERNAL           exception, cause, location과 직전 처리 단계 확인
+
+외부 API 또는 별도 서버를 사용할 때 추가로 볼 수 있는 코드
+  MODEL_AUTH         인증 키와 권한 확인
+  MODEL_RATE_LIMIT   요청 한도 및 재시도 가능 시각 확인
+  HTTP_숫자          FastAPI 요청 결과. 422 입력 형식, 413 입력 한도 등
+  SERVER_START       서버 기동 실패. 포트 사용 여부 등 확인
+
+
+6. 보관 및 공유
+
+로그 파일은 Python이 기록할 때 오늘을 포함한 최근 30일분을 유지합니다.
+질문, 답변, 대화방 이름, API 키, 예외 메시지 원문은 진단 파일에 남기지 않습니다.
+실제 대화는 data\ra_free.db와 그 백업에 별도로 저장됩니다.
+로그 파일을 삭제해도 대화 이력은 삭제되지 않습니다.
+
+문제 문의 시 발생 시각, 오류 코드, 추적 번호, 해당 번호의 로그 줄만 공유하세요.
+.env, DB, 백업 파일은 공유하지 마세요.
+
+로그가 전혀 없으면 실행 파일이 프로젝트 폴더에 있는지, logs 폴더에 쓸 수
+있는지 확인하세요. Windows가 프로그램 시작 자체를 막거나 갑자기 종료한 경우
+기록이 남지 않을 수 있습니다.
+
+7. 스트리밍 2차 성능 기록 (DB 004)
+
+  stream.start          스트리밍 시작
+  stream.first_token    첫 본문 조각 수신
+  stream.completed      답변 저장 완료
+  stream.cancelled      사용자 중단 (일반 로그)
+  stream.failed         모델 또는 저장 실패 (오류 로그)
+  checkpoint.failed     중간 상태 기록 실패
+  generation.completed  일반 응답 완료
+  generation.recovered  종료된 프로세스의 요청을 INTERRUPTED로 복구
+  preload.start/done    로컬 모델 사전 로딩 시작/완료
+
+  first_token_ms              첫 본문 수신 시간 (ms)
+  load_ms                     모델 로딩 시간 (ms)
+  prompt_eval_ms              입력 처리 시간 (ms)
+  generation_ms               답변 생성 시간 (ms)
+  prompt_tokens_per_second    초당 입력 처리 토큰
+  tokens_per_second           초당 출력 생성 토큰
+  finish_reason               stop 정상, length 출력 한도, unknown 미보고
+
+서버 실행 후 http://127.0.0.1:8000/api/engine/runs 에서 요청별 통계를 확인합니다.
+부분 답변은 로그 파일 대신 로컬 SQLite DB에 저장됩니다.
+Windows 채팅 창, CLI의 --stream, POST /api/chat/stream이 모두 실시간 출력을 지원합니다.
+
+
+8. 스트리밍 3차 화면과 기록
+
+  오류는 대화 화면에 빨간색으로 [코드 / 추적번호]와 함께 표시됩니다.
+  상단의 '로그 폴더' 버튼으로 logs 폴더를 바로 열 수 있습니다.
+  대화방 불러오기 오류는 기존처럼 오류 창으로 표시됩니다.
+
+  desktop.stream.start    창에서 보낸 스트리밍 요청 시작
+  desktop.stream.closed   창 통신 종료. 성공 여부는 stream.* 기록으로 확인
+  desktop.preload.start   창 시작 시 모델 준비 시작
+  desktop.preload.closed  모델 준비 통신 종료
+  http.headers            SSE 응답 헤더까지의 시간. 전체 생성 시간은 stream.completed 확인
+  stream.adapter_failed   SSE 전달 과정의 내부 오류
+
+  화면 상태            의미와 대처
+  준비 중/모델 로딩 중  창은 사용할 수 있으며 첫 답변이 늦을 수 있음
+  준비 실패            Ollama 실행과 OLLAMA_MODEL 확인 후 '다시 준비'
+  중단됨               사용자 중지. 오류가 아니며 error 파일에 남지 않음
+  강제로 중단됨        10초 안에 중지되지 않아 해당 Python만 종료함
+
+  STREAM_CONNECTION        Ollama 실행 여부와 11434 포트 확인
+  STREAM_TIMEOUT           GPU·메모리 사용량 확인 후 짧은 질문으로 재시도
+  STREAM_INTERRUPTED       생성 중 Ollama 종료 여부 확인
+  STREAM_MODEL             모델 내부 오류. Ollama를 다시 시작한 뒤 재시도
+  STREAM_INVALID_RESPONSE  빈 답변 또는 잘못된 응답 형식. 재시도
+  PRELOAD_FAILED           모델 이름, RAM과 GPU 메모리 여유 확인
+
+9. 프로젝트 파일 색인 기록 (DB 005)
+
+  desktop.index.start/done  채팅 창에서 요청한 색인 시작/완료
+  rag.index.start/done      바뀐 파일을 읽어 색인에 반영
+  rag.search.start/done     질문과 관련된 파일 조각 검색
+  rag.refresh_failed        파일 갱신 실패. 마지막 색인으로 답변을 계속함
+                            프로젝트 폴더의 이동·삭제와 접근 권한 확인
+
+파일 이름, 경로, 내용과 검색어는 로그에 남기지 않습니다.

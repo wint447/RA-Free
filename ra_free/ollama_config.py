@@ -1,0 +1,45 @@
+import json
+import os
+import re
+from http.client import HTTPConnection, HTTPException
+from .diagnostics import ProviderError, trace
+
+
+# 일반 응답과 스트리밍 모두 같은 모델 유지 시간과 컨텍스트 설정을 사용한다.
+def options(budget):
+    keep = os.getenv("RA_KEEP_ALIVE", "10m").strip()
+    if not re.fullmatch(r"(?:0|-1|[1-9][0-9]{0,4}[smh])", keep):
+        raise ValueError("RA_KEEP_ALIVE 설정을 확인하세요. 예: 10m")
+    body = {"keep_alive": int(keep) if keep in ("0", "-1") else keep}
+    if budget:
+        body["options"] = dict(num_ctx=budget.context, num_predict=budget.output)
+    return body
+
+
+# 모델을 실제 대화 생성 없이 동일한 컨텍스트 크기로 미리 올린다.
+def preload(path):
+    from .providers import settings
+    from .database import repository, db_engine
+    from .core.context_manager import load_budget
+    from sqlalchemy.orm import Session
+
+    with trace("preload", "ollama"):
+        model, _ = settings("ollama")
+        repository.ensure_ready(path)
+        with Session(db_engine(path)) as db:
+            config = options(load_budget(db, "ollama", model))
+        if config["keep_alive"] == 0:
+            raise ValueError("즉시 해제 설정에서는 사전 로딩을 사용할 수 없습니다.")
+        body = dict(model=model, stream=False, messages=[], **config)
+        conn = HTTPConnection("127.0.0.1", 11434, timeout=240)
+        try:
+            conn.request("POST", "/api/chat", json.dumps(body).encode(),
+                         {"Content-Type": "application/json"})
+            with conn.getresponse() as response:
+                if response.status != 200 or json.load(response).get("done") is not True:
+                    raise ProviderError("PRELOAD_FAILED", "모델 로딩 실패", response.status)
+            return {"model": model, "keep_alive": config["keep_alive"]}
+        except (HTTPException, OSError, ValueError, AttributeError) as exc:
+            raise ProviderError("PRELOAD_FAILED", "Ollama 사전 로딩 실패") from exc
+        finally:
+            conn.close()

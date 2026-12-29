@@ -1,0 +1,137 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from threading import Timer
+import unittest
+from unittest.mock import patch
+
+from fake_ollama import TEXT, FakeOllama
+from ra_free.database import db_engine, repository
+
+ROOT = Path(__file__).resolve().parents[1]
+# 자식 프로세스의 DB, 로그, 모델 연결을 테스트 전용 경로로 바꾼 뒤 브리지를 실행한다.
+CHILD = """
+import os, sys, socket
+from pathlib import Path
+import desktop_bridge as bridge
+from ra_free import diagnostics
+from ra_free.ollama_stream import StreamSocket
+root, port = Path(sys.argv[1]), int(sys.argv[2])
+diagnostics.LOG_DIR = root / "logs"
+bridge.load_env = lambda: None
+bridge.ensure_ollama = lambda cancel=None: None
+bridge.preload = lambda db: {"model": "demo"}
+StreamSocket.connect = lambda sock, address: socket.socket.connect(sock, ("127.0.0.1", port))
+protocol, sys.stdout = sys.stdout.buffer, sys.stderr
+bridge.serve_stream(0, protocol, root / "test.db")
+"""
+
+
+# 실제 자식 프로세스와 파이프로 창 통신 규격을 검증한다.
+class BridgeTests(unittest.TestCase):
+    # 임시 폴더와 모의 Ollama를 준비한다.
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
+        self.enterContext(patch("ra_free.diagnostics.LOG_DIR", self.root / "logs"))
+        self.model = FakeOllama()
+        self.addCleanup(self.model.stop)
+
+    # 첫 요청을 보내고 표준 입력을 열어 둔 자식 프로세스를 만든다.
+    def spawn(self, request, **env):
+        child = subprocess.Popen(
+            [sys.executable, "-X", "utf8", "-c", CHILD, str(self.root), str(self.model.server_port)],
+            cwd=ROOT, env=dict(os.environ, OLLAMA_MODEL="demo", RA_KEEP_ALIVE="10m") | env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        timer = Timer(20, child.kill)
+        timer.start()
+        for clean in (child.stderr.close, child.stdout.close, child.wait, child.kill,
+                      child.stdin.close, timer.cancel):
+            self.addCleanup(clean)
+        self.write(child, request)
+        return child
+
+    # 한 행의 UTF-8 JSON을 보낸다.
+    def write(self, child, request):
+        child.stdin.write(json.dumps(request, ensure_ascii=False).encode() + b"\n")
+        child.stdin.flush()
+
+    # 표준 출력의 모든 행이 이벤트인지 확인하며 끝까지 읽는다.
+    def rest(self, child):
+        events = [json.loads(line) for line in child.stdout]
+        self.assertEqual(child.wait(5), 0)
+        self.assertEqual(child.stderr.read(), b"")
+        return events
+
+    # 스트리밍 요청을 시작한다.
+    def ask(self, prompt):
+        return self.spawn(dict(action="stream", session="개발", prompt=prompt))
+
+    # 입력을 닫지 않아도 조각이 먼저 도착하고 한 쌍만 저장된다.
+    def test_stream(self):
+        child = self.ask("질문 hold")
+        while (item := json.loads(child.stdout.readline()))["type"] != "DELTA":
+            pass
+        self.assertEqual(item["content"], TEXT[0])
+        self.assertIsNone(child.poll())
+        self.model.release.set()
+        events = self.rest(child)
+        self.assertEqual(events[-1]["type"], "COMPLETED")
+        self.assertEqual(TEXT[0] + "".join(e.get("content", "") for e in events), TEXT)
+        rows = repository.history(self.root / "test.db", "ollama", "demo", "개발")
+        self.assertEqual([(r["prompt"], r["answer"]) for r in rows], [("질문 hold", TEXT)])
+
+    # 다른 요청의 취소는 무시하고 첫 응답 전의 해당 요청만 중지한다.
+    def test_cancel(self):
+        child = self.ask("before")
+        rid = json.loads(child.stdout.readline())["request_id"]
+        self.assertTrue(self.model.waiting.wait(10))
+        self.write(child, dict(action="cancel", request_id="other"))
+        self.write(child, dict(action="cancel", request_id=rid))
+        events = self.rest(child)
+        self.assertEqual([e["type"] for e in events], ["CONTEXT_READY", "CANCELLED"])
+        self.assertEqual(repository.sessions(self.root / "test.db", 10, 0), [])
+
+    # START보다 먼저 보낸 중지 요청도 유실하지 않는다.
+    def test_cancel_before_start(self):
+        child = self.ask("before")
+        self.write(child, dict(action="cancel"))
+        events = self.rest(child)
+        self.assertEqual(events[0]["type"], "START")
+        self.assertEqual([e["type"] for e in events].count("CANCELLED"), 1)
+        self.assertEqual(events[-1]["type"], "CANCELLED")
+
+    # 창이 비정상 종료되어 입력이 닫히면 부분 답변을 남기고 스스로 종료한다.
+    def test_parent_exit(self):
+        child = self.ask("hold")
+        while json.loads(child.stdout.readline())["type"] != "DELTA":
+            pass
+        child.stdin.close()
+        self.assertEqual(self.rest(child)[-1]["type"], "CANCELLED")
+        with db_engine(self.root / "test.db").connect() as conn:
+            self.assertEqual(tuple(conn.exec_driver_sql(
+                "SELECT status, partial FROM generation_runs").one()), ("CANCELLED", TEXT[0]))
+
+    # 잘못된 입력과 모델 오류를 안내 문구와 추적 번호가 있는 이벤트로 끝낸다.
+    def test_errors(self):
+        children = [self.ask("missing"), self.ask(" "), self.spawn(dict(action="unknown")), self.spawn([])]
+        codes = []
+        for child in children:
+            last = self.rest(child)[-1]
+            self.assertEqual(last["type"], "ERROR")
+            self.assertTrue(last["message"] and last["request_id"])
+            codes.append(last["code"])
+        self.assertEqual(codes, ["MODEL_NOT_FOUND"] + ["CONFIG_OR_INPUT"] * 3)
+
+    # 유지 시간이 0이면 모델 로딩을 시작하지 않는다.
+    def test_preload(self):
+        ready = self.spawn(dict(action="preload"))
+        skipped = self.spawn(dict(action="preload"), RA_KEEP_ALIVE="0")
+        self.assertEqual([e["type"] for e in self.rest(ready)], ["MODEL_LOADING", "PRELOAD_READY"])
+        self.assertEqual([e["type"] for e in self.rest(skipped)], ["PRELOAD_SKIPPED"])
+
+
+if __name__ == "__main__":
+    unittest.main()

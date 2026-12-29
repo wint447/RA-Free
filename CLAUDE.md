@@ -1,0 +1,201 @@
+# RA-Free | Claude Code 인수인계 — 스트리밍 3차
+
+**작성 기준 2026-12-29 · 1차 엔진과 2차 성능 관리 완료 · 3차 사용자 실행 환경 완료 · 키워드 RAG 1단계 완료**
+
+스트리밍 1~3차는 모두 구현됐다. 다시 구현하지 말고 아래 내용을 유지보수와 회귀 검증 기준으로 사용한다. 남은 확인 사항은 8장에 있다. 작업 전에는 현재 파일과 이 문서가 일치하는지 확인하고 완료된 부분을 보존한다.
+
+## 1. 사용자가 원하는 결과
+
+Windows에서 `RA-Free.exe`를 더블클릭하면 채팅 창이 곧바로 열리고, Ollama 준비 상태가 표시되며, 답변이 생성되는 즉시 한 줄씩 또는 조각별로 보인다. 첫 답변 전에도 중지할 수 있어야 한다. 별도 PowerShell, Swagger, FastAPI 서버 실행 없이 기존처럼 사용한다. API 사용자에게는 별도 SSE 경로를 제공한다.
+
+- 사용자 설명은 한국어로 작성하고 새 클래스·함수·메서드 위에 용도를 한 줄 한국어 주석으로 적는다.
+- 기존 로컬 우선 정책을 지킨다. Ollama 실패 시 외부 API 자동 전환 금지. 실제 검증은 로컬 Qwen3로 진행한다. Coder 3B는 제외한다.
+- 작업 결과는 변경 파일, 실행 방법, 검증 결과, 성능 및 한계 순으로 간결하게 보고한다. 터미널 도식은 일반 텍스트를 쓴다.
+- 이번 범위는 스트리밍 사용자 환경이다. 독립 설치 패키지, React 전환, 파일 편집 도구와 Agent Loop는 이후 작업이다.
+
+## 2. 환경과 시작점
+
+| 항목 | 확인한 내용 |
+|---|---|
+| 작업 루트 | `R:\project\RA\RA-Free`, Windows PowerShell |
+| Python | `.\.venv\Scripts\python.exe`, Python 3.12.14. 시스템 PATH에 의존하지 않는다. |
+| 데스크톱 | C# WinForms, .NET Framework 4.x csc.exe, Python 자식 프로세스. EXE 단독 복사 불가 |
+| AI | `ollama` / `qwen3:4b-instruct`, `127.0.0.1:11434`, 모델 저장소 `R:\AI\Ollama\models` |
+| PC | RTX 3050 Ti Laptop 4GB, RAM 16GB. 컨텍스트 4096, 출력 예약 1024가 초기값 |
+| 서버 | FastAPI / Uvicorn, `127.0.0.1:8000`. 로컬 단일 사용자용이며 별도 인증 없음 |
+| 저장소 | SQLite `data/ra_free.db`, SQLAlchemy, Alembic `007 (head)`. 005에서 파일 색인 테이블을 추가했다. |
+| 기준 검증 | 테스트 61개 통과(1·2차 27개, 3차 14개, RAG 20개). 2차 동일 출력 4회씩 측정한 중앙값은 일반 422ms, 스트리밍 완료 421.5ms, 첫 본문 78ms. 짧은 입력의 참고치이며 성능 보장값은 아니다. |
+
+`.env`는 평문 설정 파일이다. 내용을 출력하거나 키를 문서·로그에 복사하지 않는다. `.venv`, 모델 파일, 사용자 대화 DB와 백업을 보존한다. 이 작업 공간은 인수인계 당시 Git 저장소가 아니었다. 수정 전 복구 가능한 소스와 기존 EXE 사본을 확보한다. `claude-code-docs-main/`은 참고 문서로만 둔다.
+
+```powershell
+Set-Location 'R:\project\RA\RA-Free'
+$py = '.\.venv\Scripts\python.exe'
+& $py -m alembic current
+& $py -W error -m unittest discover -s tests
+& $py -m ra_free.database backup
+curl.exe -sS --max-time 5 http://127.0.0.1:11434/api/tags
+```
+
+## 3. 기존 코드에서 먼저 읽을 곳
+
+| 파일 | 현재 역할과 주의점 |
+|---|---|
+| [ra_free/engine.py](ra_free/engine.py) | `chat()` 일괄 처리와 `stream_chat()` 동기 생성기가 `prepare()`를 공유한다. 저장과 상태 전환도 엔진이 담당한다. |
+| [ra_free/core/stream_events.py](ra_free/core/stream_events.py) | 공통 이벤트 타입. 화면과 서버가 같은 규격을 사용한다. |
+| [ra_free/core/cancellation.py](ra_free/core/cancellation.py) | 요청마다 `Cancellation()`을 만들고 다른 스레드가 `cancel()` 호출. `finish()` 이후 취소는 거부된다. |
+| [ra_free/ollama_stream.py](ra_free/ollama_stream.py) | NDJSON 검증, 수신 대기 중 0.1초마다 취소 확인, 나노초 통계 변환. |
+| [ra_free/ollama_config.py](ra_free/ollama_config.py) | `preload(path)`와 `options()`. `RA_KEEP_ALIVE` 기본 10m, 0이면 사전 로딩 생략. |
+| [ra_free/api.py](ra_free/api.py) | `create_app(db)`, `ChatRequest`, 요청 ID 미들웨어, 일반·스트리밍이 공유하는 중복 방지용 `active`와 `guard`, SSE 채팅 및 취소 경로. |
+| [ra_free/stream_adapter.py](ra_free/stream_adapter.py) | `StreamHub`가 전용 스레드에서 생성기를 소유하고 취소 토큰을 관리한다. 세션 점유를 해제한 뒤 종료 이벤트를 보낸다. |
+| [ra_free/engine_api.py](ra_free/engine_api.py) | 기존 `/api/engine/runs`, `/runs/{request_id}/partial`(동일 접두사), `/api/engine/preload`, 통계·지침·토큰 설정. |
+| [desktop_bridge.py](desktop_bridge.py) | 단건 `load`·`send`는 EOF까지 읽는다. `--stream` 모드는 `serve_stream()`이 첫 행의 `stream`·`preload`를 처리하고 이후 행에서 `cancel`과 부모 종료를 감지한다. |
+| [desktop/Chat.cs](desktop/Chat.cs) | `Worker`가 스트리밍 자식 프로세스의 통신·중지·정리를, `Transcript`가 스크롤 위치 유지를 맡는다. `InvokeEngine()`은 대화 불러오기(`load`)에만 쓴다. |
+| [ra_free/database/repositories/runs.py](ra_free/database/repositories/runs.py) | 요청 상태, 중간 저장, 종료된 프로세스 복구. |
+| [ra_free/rag/](ra_free/rag/) | `scanner`(파일 선별·조각), `terms`(한글·코드 색인어), `index`(등록·증분 색인), `search`(순위·출처). 로컬 제공자와 `project_id`가 있을 때만 사용한다. |
+| [ra_free/project_api.py](ra_free/project_api.py) | `/api/projects` 등록, 색인, 검색 확인, 색인 삭제. |
+| [ra_free/diagnostics.py](ra_free/diagnostics.py) | 요청 ID, 허용된 메타데이터만 기록. 일반과 에러 파일 분리, 30일 보관. |
+
+현재 실행 경로
+
+```text
+기존 CLI --stream  ────────────────────────┐
+FastAPI SSE        ← 스트림 어댑터 ────────┼─ stream_chat() → Ollama
+WinForms EXE       ↔ Python 브리지 NDJSON ─┘       └→ SQLite / 로그
+```
+
+## 4. 변경하지 말아야 할 엔진 계약
+
+```python
+stream_chat(provider, session, prompt, db=DB, *, project_id=None, task=None, cancel=None)
+```
+
+| 이벤트 | 소비자 처리 |
+|---|---|
+| START | `request_id` 확보. 이후 같은 요청에만 연결한다. |
+| CONTEXT_READY | 지침·기억·이전 대화 구성 완료. 참고한 파일이 있을 때만 `sources`(path, start, end)를 포함한다. |
+| FIRST_TOKEN | `elapsed_ms`로 첫 본문 도착 시간 표시. 본문은 포함하지 않는다. |
+| DELTA | `content`만 순서대로 누적한다. 공백·줄바꿈 보존. 조각 수와 토큰 수는 다르다. |
+| USAGE | 최종 생성 통계. `input_tokens`, `output_tokens`, `load_ms`, `prompt_eval_ms`, `generation_ms`, `tokens_per_second`, `prompt_tokens_per_second`, `finish_reason`. 아직 DB 저장 완료 전이다. |
+| COMPLETED | 정상 저장 완료. `duration_ms` 표시. `finish_reason=length`이면 출력 한도 안내. |
+| CANCELLED | 사용자 중단. 화면의 부분 답변을 중단으로 표시한다. |
+| ERROR | `code`와 `request_id`로 오류 안내. 원문 예외와 답변을 로그에 넣지 않는다. |
+
+- `MODEL_LOADING`은 타입에만 선언돼 있다. 실제 사전 로딩 작업이 시작된 경우만 준비 상태를 표시한다.
+- 생성기를 끝까지 소비한다. 첫 본문이나 USAGE에서 중단하면 저장 완료를 보장할 수 없다. 정상적인 연결에서는 종료 이벤트가 정확히 한 번 도달해야 한다.
+- 현재 `stream_chat()`은 Ollama만 지원한다. 기존 일반 응답 `chat()`, `POST /api/chat`, CLI, 브리지 단건 요청을 유지한다.
+- 저장 시작 전 취소만 수락한다. 늦은 취소를 성공으로 표시하지 않는다. 사용자 중단은 정상 동작이며 오류로 기록하지 않는다.
+- 완료된 대화만 다음 컨텍스트에 들어간다. `generation_runs`는 컨텍스트 준비 후 생성된다. 첫 조각 및 이후 약 2초 간격으로 중간 저장하고 중단·실패 시 부분 답변을 보관한다. 화면·브리지·API에서 메시지를 다시 저장하지 않는다.
+- 스트림 처리 스레드가 생성기를 소유하고 `finally` 또는 `contextlib.closing`으로 닫는다. 다른 스레드에서 실행 중인 생성기의 `close()`를 직접 호출하지 않는다.
+
+## 5. 3차 구현 체크리스트 (완료)
+
+아래 HTTP 경로와 브리지 명령은 **구현된 계약**이다. 변경 시 기존 EXE·API 호환성을 확인한다. START 수신 전에는 `cancel`의 `request_id`를 생략할 수 있다.
+
+### A. FastAPI SSE
+
+- [x] `POST /api/chat/stream`을 추가한다. 기존 `ChatRequest`의 provider, session, prompt, project_id, task 및 검증 조건을 재사용한다. Ollama 외 요청은 스트리밍 시작 전에 명확히 거절한다.
+- [x] `StreamingResponse`와 `text/event-stream`을 사용한다. 한 프레임은 `data: <한 줄 JSON>\n\n`이다. UTF-8, 캐시 금지, 프록시 버퍼링 방지를 적용한다. POST 본문은 브라우저 `fetch` 스트림이나 `curl.exe -N`으로 테스트한다.
+- [x] 기존 `active`와 `guard`를 일반·스트리밍 요청이 공유한다. 키는 `(provider, project_id, session)`이다. 동일 세션 중복은 409로 처리하고 스트림 종료 시까지 점유한다.
+- [x] 요청 ID별 취소 토큰을 보관하고 `POST /api/chat/stream/{request_id}/cancel`을 구현한다. 현재 프로세스의 해당 요청만 취소하고 알 수 없는 ID와 이미 저장 중인 요청을 구분한다.
+- [x] 블로킹 생성기는 전용 워커나 스레드에서 실행한다. 이벤트 루프를 막지 않는다. 큐는 연결 종료 시 생산자가 영구 대기하지 않도록 구성한다. 클라이언트 연결 종료, 오류, 정상 완료 모두 취소 토큰과 세션 잠금을 정리한다.
+- [x] 기존 미들웨어의 `X-Request-ID`와 엔진 이벤트·DB·로그 ID를 일치시킨다. 새 스레드에 `request_scope(rid)`를 전달한다. 헤더 전송 뒤에는 HTTP 상태를 바꿀 수 없으므로 ERROR 이벤트를 쓴다. HTTP 헤더까지의 시간과 전체 생성 시간을 구분한다.
+
+### B. Desktop Bridge
+
+- [x] 기존 load/send용 단일 JSON 계약을 보존한다. 신규 `--stream` 브리지 모드를 별도 분기하면 기존 EXE 호환이 쉽다.
+- [x] **양쪽의 EOF 대기를 함께 제거한다.** Python은 첫 요청을 `readline()`으로 읽고 stdout은 이벤트 하나당 한 줄 JSON으로 즉시 flush한다. C#은 UTF-8로 줄바꿈까지 전송하고 `ReadLineAsync()`로 수신한다. stdout에는 프로토콜 외 텍스트를 출력하지 않는다.
+- [x] 스트리밍 요청마다 Python 자식 프로세스 한 개를 두는 구성을 권장한다. stdin은 생성 중 열어 두고 별도 제어 리더가 중지 행 또는 부모 종료를 감지해 동일한 취소 토큰을 호출한다. stderr는 병렬로 비우고 원문을 진단 파일로 복사하지 않는다.
+- [x] 정상 종료 시 stdin·stdout·stderr와 프로세스를 정리한다. 중지 버튼은 먼저 취소 요청을 보낸 뒤 종료 이벤트를 기다린다. 강제 종료는 정상 취소가 실패한 해당 자식에 한정한다. Ollama 전체나 다른 창의 Python 프로세스를 종료하지 않는다.
+
+```json
+{"action":"stream","session":"개발","prompt":"한국어로 예제를 설명해줘."}
+{"action":"cancel","request_id":"서버가_START에서_보낸_ID"}
+```
+
+### C. WinForms 화면
+
+- [x] 창을 먼저 표시한다. 백그라운드에서 `ensure_ollama()` 후 `preload(DB)`를 호출하는 브리지 명령을 추가한다. `RA_KEEP_ALIVE=0`이면 생략한다. 준비 중·준비 완료·실패와 재시도를 구분하고 모델 로딩에 UI가 멈추지 않게 한다.
+- [x] 전송 즉시 질문과 답변 제목을 한 번만 추가한다. DELTA를 UI 스레드에서 누적하고 사용자가 이전 메시지를 읽는 중이면 스크롤 위치를 유지한다.
+- [x] 생성 중 보내기를 중지 버튼으로 전환한다. 기존 `busy`와 컨트롤 비활성화 코드가 중지 버튼까지 막지 않게 한다. Enter 전송, Shift+Enter 줄바꿈, 새 대화, 대화 복원 기능을 유지한다.
+- [x] 진행 중에는 경과 시간과 수신 상태를 표시한다. 최종 USAGE로 실제 토큰 수·tok/s·로딩 시간·첫 응답 시간을 표시한다. 통계 미제공은 “—”로 표시한다. 실시간 추정치는 반드시 추정이라고 표기한다.
+- [x] 답변 복사, `logs` 폴더 열기, 오류 코드 및 추적 번호 표시를 추가한다. 사용자가 창을 닫으면 해당 작업을 정리하고 폐기된 컨트롤에 접근하지 않도록 한다.
+- [x] 기존 `--check`는 창 구성과 DB 조회만 검사한다. 진단 실행에서 실제 모델을 시작하지 않는다. 현재 컴파일러에 맞는 C# 문법을 쓴다.
+
+## 6. 검증 및 재빌드
+
+기존 [테스트](tests/)를 유지하고 임시 SQLite 파일, 모의 응답, 격리된 로그로 다음 회귀 테스트를 추가한다.
+
+- [x] 한글, 따옴표, 여러 줄 코드, 한 글자 조각, 빈 행, 잘린 NDJSON, 모델 오류, 토큰 한도 종료를 확인한다.
+- [x] 첫 응답 전 중지, DELTA 수신 후 중지, 저장 시작 후 늦은 취소, 연결 끊김, 창 종료를 구분한다. 직후 같은 방에서 재요청이 가능해야 한다.
+- [x] 완료 시 질문·답변이 한 쌍만 저장되고 취소 시 부분 답변이 다음 대화에 섞이지 않는지 검사한다. 같은 방 409와 다른 방 독립 실행을 확인한다.
+- [x] 실제 소켓에서 첫 DELTA가 종료 전에 도착하는지 확인한다. 인메모리 HTTP 테스트는 전체 응답을 버퍼링할 수 있다. 실제 EXE에서도 시작·전송·중지·복사·재시작·오류 복구를 별도로 확인한다.
+
+```powershell
+$py = '.\.venv\Scripts\python.exe'
+& $py -W error -m unittest discover -s tests
+& $py -m alembic current
+# 기존 EXE는 사용자 작업을 보존하고 종료된 상태에서 교체한다.
+& .\desktop\build.ps1
+```
+
+PowerShell 실행 정책 때문에 스크립트가 실행되지 않으면 정책을 바꾸지 않고 프로젝트 루트에서 같은 컴파일러를 직접 실행한다.
+
+```powershell
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /out:RA-Free.exe desktop\Chat.cs
+if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+$r = Start-Process -FilePath (Resolve-Path .\RA-Free.exe) -ArgumentList '--check' -WindowStyle Hidden -Wait -PassThru
+if ($r.ExitCode -ne 0) { throw "EXE check failed $($r.ExitCode)" }
+```
+
+별도 터미널에서 `.\.venv\Scripts\python.exe main.py --serve`로 로컬 서버를 띄운 뒤 신규 SSE를 확인한다. 아래 예시는 실제 테스트 대화를 저장하므로 가능하면 `create_app(db=임시경로)`로 구동한 테스트 서버에서 실행한다.
+
+```powershell
+'{"provider":"ollama","session":"sse-smoke","prompt":"List the numbers from 1 to 30."}' | curl.exe -N -i -H "Content-Type: application/json" --data-binary '@-' http://127.0.0.1:8000/api/chat/stream
+```
+
+## 7. 인도 기준
+
+- [x] 루트의 `RA-Free.exe`가 새 빌드이며 기존 CLI와 일반 API도 정상 동작한다.
+- [x] [README.md](README.md)와 [로그 안내서](RA-Free_로그_확인방법.txt)에 새 실행법, 중지 방법, 상태 표시 및 오류 대처를 반영한다.
+- [x] [benchmark.py](benchmark.py)는 엔진 측정용이다. EXE의 실제 화면 표시 시간과 구분한다. 성능 수치에는 측정 조건과 단위를 붙인다.
+- [x] 실제 검증한 범위와 미검증 항목을 명시한다. `--check` 성공만으로 화면 상호작용이나 실시간 출력을 검증했다고 보고하지 않는다.
+
+## 8. 3차 결과와 남은 확인 사항
+
+2026-12-29에 실제 Qwen3와 실제 EXE로 실시간 출력, 중지, 재요청, 복사, 로그 폴더 열기, 새 대화, 이력 복원, 오류 후 재시도, 생성 중 창 닫기와 강제 종료를 확인했다. SSE는 실제 소켓에서 `curl.exe`로 확인했다.
+
+참고 측정값(각 1회, 보장값 아님): 창 표시 0.36초, 짧은 질문의 첫 응답은 엔진 기준 266ms, 화면 기준 1.1초. 화면 기준에는 요청마다 새로 시작하는 Python의 준비 시간이 포함된다.
+
+아직 실제로 확인하지 못한 항목
+
+- [ ] Ollama가 꺼진 상태에서 EXE가 자동으로 시작하는지 확인한다.
+- [ ] 자식 프로세스가 10초 안에 중지되지 않을 때의 강제 종료 경로를 확인한다.
+- [ ] 실제 키보드로 Shift+Enter 줄바꿈을 확인한다. 관련 코드는 3차에서 바꾸지 않았다.
+
+알려진 한계: 일부 이모지가 채팅 창에서 네모로 표시된다. 3차 작업 전 소스와 EXE는 `data/backups/source-before-stream3`에 있다.
+
+## 9. 키워드 RAG 1단계 결과와 다음 단계
+
+- 토큰 추정은 `core/token_manager.py`의 `count_tokens()`를 쓴다. Qwen3 실측 기준이며 모델을 바꾸면 다시 측정한다. 외부 제공자는 바이트 계산을 유지한다.
+- 파일 조각은 질문 메시지 앞에 붙이고 DB에는 원래 질문만 저장한다. 남은 입력 공간의 60%까지, 최대 5개다.
+- 파일 내용은 외부 제공자에 전달하지 않는다. 비밀 파일 제외 규칙은 `scanner.py`의 `SECRETS`와 숨김 파일 제외다.
+- 이 저장소에서는 `.raignore`로 `claude-code-docs-main/`, `data/`, `logs/`를 색인에서 제외한다.
+
+다음 단계 후보
+
+- [ ] 임베딩을 추가한 하이브리드 검색. 낱말이 다른 질문(로그인 ↔ login)을 보완한다.
+- [ ] 참고한 파일을 DB에 저장해 대화를 다시 열 때도 표시한다.
+- [ ] PDF·Word·HWP 글자 추출.
+
+
+## 10. RAG 안정성 보강 (006)
+
+- 005 다음에 파일 SHA-256 열을 추가했다. 갱신 시 내용 해시가 같은 파일은 재분할하지 않는다.
+- 탐색이 불완전하면 삭제를 보류한다. 수동 색인의 failures에는 실패·제외 경로와 사유가 들어간다.
+- 기본 제외 폴더와 인증 설정 검사를 추가했다. 정션과 루트 외부 경로를 거른다.
+- 다음 단계는 개발방향.md의 RAG 2차다. 키워드 검색을 기준으로 임베딩의 효과와 비용을 비교한다.
+
+## 11. 10-6 벡터 저장 (007)
+
+전체 테스트 66개 통과. 실행 방법은 개발방향.md 참고. 다음은 10-7 검색 통합이며 프로젝트와 모델 버전이 일치하는 캐시만 사용한다.

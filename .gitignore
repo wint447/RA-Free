@@ -1,0 +1,63 @@
+# 비밀정보와 개인 설정 (.env.example은 값이 없는 예시이므로 포함)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+
+# 대화 DB, 백업, 화면 설정, 실행 기록
+data/
+logs/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+
+# Python 가상환경과 자동 생성 파일
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Windows 빌드 결과 (desktop/build.ps1로 다시 생성)
+*.exe
+*.pdb
+bin/
+obj/
+.vs/
+*.user
+*.suo
+
+# 편집기와 AI 도구의 개인 설정
+.vscode/
+.idea/
+*.swp
+.claude/
+CLAUDE.local.md
+
+# 운영체제가 만드는 파일과 임시 파일
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.tmp
+*.bak
+*~
+
+# 외부 참고 문서와 이후 추가될 웹 화면의 의존성
+claude-code-docs-main/
+node_modules/

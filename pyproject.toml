@@ -1,0 +1,15 @@
+[project]
+name = "ra-free"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["SQLAlchemy>=2,<3", "alembic>=1.13,<2"]
+
+[tool.setuptools.package-data]
+"ra_free.database" = ["*.sql"]
+
+[project.optional-dependencies]
+web = ["fastapi>=0.115,<1", "uvicorn[standard]>=0.30,<1", "pydantic>=2.9,<3"]
+test = ["httpx>=0.28,<1"]
+
+[tool.setuptools.packages.find]
+include = ["ra_free*"]

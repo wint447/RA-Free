@@ -1,0 +1,4 @@
+# RA-Free 파일 검색에서 제외할 폴더 (.gitignore와 같은 이름 규칙)
+claude-code-docs-main/
+data/
+logs/
