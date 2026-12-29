@@ -1,11 +1,14 @@
 """운영 색인을 읽기만 하고 로컬 Ollama에서 검색 방식별 상위 5개를 비교한다."""
 import argparse
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from statistics import median
 from time import perf_counter
 
 import httpx
 
-from ra_free.database import DB, db_engine
+from ra_free.database import DB, backup, db_engine
+from ra_free.rag import hybrid, index
 from ra_free.rag.search import lookup
 from ra_free.rag.embeddings import embed
 
@@ -67,9 +70,38 @@ def evaluate(project, model):
         print("dense median ms", round(median(latency)*1000, 2))
 
 
+def evaluate_cached(project):
+    """평가 질문과 정답이 있는 파일을 임시 복사본에서만 빼고 실제 검색을 비교한다."""
+    with TemporaryDirectory() as folder:
+        path = backup(DB, Path(folder) / "evaluation.db")
+        with db_engine(path).begin() as db:
+            index.remove(db, project, "benchmark_rag.py")
+            count = db.exec_driver_sql("""SELECT count(*) FROM file_chunks c JOIN project_files f
+                ON c.file_id=f.id WHERE f.project_id=?""", (project,)).scalar()
+            if not count:
+                raise ValueError("색인된 프로젝트를 선택하세요.")
+        print("chunks", count)
+        for mode in ("keyword", "hybrid"):
+            times, hits, vector_hits = [], 0, 0
+            for question, expected in CASES:
+                start = perf_counter()
+                rows = hybrid.search(path, project, question, mode=mode)
+                times.append((perf_counter() - start) * 1000)
+                paths = [row["path"] for row in rows]
+                hits += expected in paths
+                vector_hits += any("vector" in row["sources"] for row in rows)
+                print(mode, question, paths.index(expected)+1 if expected in paths else "-")
+            print(mode, hits, "/", len(CASES), "median ms", round(median(times), 2),
+                  "queries with vector results", vector_hits)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--project-id", type=int, required=True)
     parser.add_argument("--model", default="qwen3-embedding:0.6b")
+    parser.add_argument("--cached", action="store_true", help="저장된 Qwen3 벡터로 실제 검색 비교")
     args = parser.parse_args()
-    evaluate(args.project_id, args.model)
+    if args.cached:
+        evaluate_cached(args.project_id)
+    else:
+        evaluate(args.project_id, args.model)

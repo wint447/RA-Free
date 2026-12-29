@@ -232,3 +232,27 @@ class ChunkEmbedding(Base):
     dimensions: Mapped[int]
     input_hash: Mapped[str]
     vector: Mapped[bytes]
+
+
+# 파일·조각 ID는 갱신 시 바뀌므로 당시 경로와 줄 범위를 답변에 직접 연결한다.
+class AnswerSource(Base):
+    __tablename__ = "answer_sources"
+    __table_args__ = (CheckConstraint("position > 0"), CheckConstraint("start_line > 0"),
+                      CheckConstraint("end_line >= start_line"),
+                      CheckConstraint("method IN ('keyword','vector','hybrid')"))
+    message_id: Mapped[int] = mapped_column(ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True)
+    position: Mapped[int] = mapped_column(primary_key=True)
+    path: Mapped[str]
+    start_line: Mapped[int]
+    end_line: Mapped[int]
+    method: Mapped[str]
+    sha256: Mapped[str | None]
+
+
+# 문서 내용은 저장하지 않고 자동 재시도를 생략할 기준만 보관한다.
+class DocumentSkip(Base):
+    __tablename__ = "document_skips"
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    path: Mapped[str] = mapped_column(primary_key=True)
+    sha256: Mapped[str]
+    reason: Mapped[str]

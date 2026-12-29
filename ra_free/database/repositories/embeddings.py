@@ -42,3 +42,26 @@ def save_batch(path, project, spec, batch, blobs):
                           input_hash=fingerprint, vector=blob)
             db.execute(insert(E).values(chunk_id=key, **values).on_conflict_do_update(
                 index_elements=[E.chunk_id], set_=values))
+
+
+def versions(db, project, model, dimensions):
+    """선택한 프로젝트에 실제 저장된 모델 버전만 반환한다."""
+    stmt = (select(E.digest).join(C, C.id == E.chunk_id).join(F, F.id == C.file_id)
+            .where(F.project_id == project, E.model == model, E.dimensions == dimensions)
+            .distinct())
+    return set(db.scalars(stmt))
+
+
+def candidates(db, project, spec):
+    """동일한 조회에서 원문과 벡터를 가져와 입력 해시를 확인한다."""
+    model, digest, dimensions = spec
+    stmt = (select(F.path, F.sha256, C.start_line, C.end_line, C.content, E.input_hash, E.vector)
+            .select_from(E).join(C, C.id == E.chunk_id).join(F, F.id == C.file_id)
+            .where(F.project_id == project, E.model == model, E.digest == digest,
+                   E.dimensions == dimensions).order_by(C.id))
+    for row in db.execute(stmt):
+        if len(row.vector) != dimensions * 4:
+            continue
+        text = row.path + "\n" + row.content
+        if sha256(text.encode()).hexdigest() == row.input_hash:
+            yield row, unpack(f"<{dimensions}f", row.vector)

@@ -16,7 +16,7 @@ from ra_free.core.cancellation import Cancellation, Cancelled
 from ra_free.engine import chat, stream_chat
 from ra_free.ollama_config import options, preload
 from ra_free.providers import settings
-from ra_free.rag import index as rag
+from ra_free.rag import index as rag, management
 
 # 오류 코드만 전달하는 엔진 이벤트에 덧붙일 사용자 안내.
 GUIDE = {
@@ -80,9 +80,21 @@ def handle(req, db=DB):
     title = req["session"].strip()
     if not 1 <= len(title) <= 128:
         raise ValueError("대화방 이름은 1~128자로 입력하세요.")
+    if req["action"] in ("overview", "preview"):
+        if not project:
+            raise ValueError("프로젝트를 선택하세요.")
+        if req["action"] == "preview":
+            return management.preview(db, project, title, model, req.get("question"), req.get("position"))
+        data = management.overview(db, project)
+        rows = repository.history(db, "ollama", model, title, limit=100, project_id=project)
+        data["rows"] = [dict(id=r["id"], prompt=r["prompt"][:80], sources=r["sources"])
+                        for r in reversed(rows) if r.get("sources")]
+        return data
     if req["action"] == "send":
         ensure_ollama()
-        return dict(answer=chat("ollama", title, req["prompt"], db, project_id=project))
+        sources = []
+        answer = chat("ollama", title, req["prompt"], db, project_id=project, sources=sources)
+        return dict(answer=answer, sources=sources)
     rooms = [r["session"] for r in repository.sessions(db, 200, 0, project_id=project)
              if r["provider"] == "ollama" and r["model"] == model]
     rows = repository.history(db, "ollama", model, title, limit=100, project_id=project)
@@ -160,6 +172,49 @@ def stream_answer(req, emit, token, db):
             emit(item)
 
 
+# 관리 화면에 파일 검사 진행률과 최종 커밋 결과를 전달한다.
+def reindex(req, emit, token, db):
+    key = project_of(req)
+    if not key:
+        raise ValueError("프로젝트를 선택하세요.")
+    emit(dict(type="START"))
+    excluded = []
+
+    def report(done, total):
+        emit(dict(type="INDEX_PROGRESS", done=done, total=total))
+
+    result = rag.refresh(db, key, progress=report, check=token.check, excluded=excluded, retry_documents=True)
+    data = management.overview(db, key, inspect=False)
+    data.update(result, excluded=excluded)
+    emit(dict(type="COMPLETED", report=data))
+
+
+# 수동 갱신으로만 원문 벡터를 생성한다. 중지하면 완료된 묶음은 유지한다.
+def update_vectors(req, emit, token, db):
+    import httpx
+    from ra_free.rag.embeddings import build
+
+    key = project_of(req)
+    if not key:
+        raise ValueError("프로젝트를 선택하세요.")
+    emit(dict(type="START"))
+    token.check()
+    result = rag.refresh(db, key)
+    if result["truncated"] or result["failures"]:
+        raise ValueError("파일 색인 한도 또는 제외·실패 내역을 확인하세요.")
+    ensure_ollama(token)
+
+    def progress(done, total):
+        token.check()
+        emit(dict(type="INDEX_PROGRESS", done=done, total=total))
+
+    token.check()
+    with httpx.Client(base_url="http://127.0.0.1:11434", trust_env=False, timeout=120) as client:
+        count = build(db, key, client, progress=progress)
+    token.check()
+    emit(dict(type="COMPLETED", done=count))
+
+
 # 요청 하나를 처리하고 이벤트마다 JSON 한 줄을 즉시 내보낸다.
 def serve_stream(fd, out, db=DB):
     lines = read_lines(fd)
@@ -198,12 +253,16 @@ def serve_stream(fd, out, db=DB):
             except ValueError as exc:
                 raise ValueError("잘못된 요청 형식입니다.") from exc
             action = req.get("action") if isinstance(req, dict) else None
-            if action not in ("stream", "preload"):
+            if action not in ("stream", "preload", "vectors", "reindex"):
                 raise ValueError("지원하지 않는 요청입니다.")
             Thread(target=listen, args=(lines, rid, token, closed), daemon=True).start()
             event(f"desktop.{action}.start")
             if action == "stream":
                 stream_answer(req, emit, token, db)
+            elif action == "reindex":
+                reindex(req, emit, token, db)
+            elif action == "vectors":
+                update_vectors(req, emit, token, db)
             else:
                 # 사전 로딩은 저장할 내용이 없으므로 창이 닫히면 완료를 기다리지 않는다.
                 Thread(target=copy_context().run, daemon=True,

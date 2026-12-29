@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from threading import Lock
 from time import monotonic
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ from .core.token_manager import ContextOverflow
 LOG_DIR = Path(__file__).resolve().parents[1] / "logs"
 _request = ContextVar("request_id", default=None)
 _cleaned = None
+_log_write = Lock()
 
 
 # 공급자 오류를 안전한 분류 코드와 HTTP 상태로 전달한다.
@@ -111,7 +113,8 @@ def event(name, *, code=None, exc=None, status=None, start=None, provider=None, 
     try:
         LOG_DIR.mkdir(exist_ok=True)
         cleanup(now.date())
-        with (LOG_DIR / f"{kind}-{now.date()}.log").open("a", encoding="utf8") as out:
+        # 동시에 기록하는 HTTP와 스트리밍 스레드의 JSON 행을 분리한다.
+        with _log_write, (LOG_DIR / f"{kind}-{now.date()}.log").open("a", encoding="utf8") as out:
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
     except OSError:
         pass

@@ -18,7 +18,12 @@ class Context:
     budget: Budget
     stats: dict
     summary: tuple | None
-    sources: list
+    evidence: list
+
+    @property
+    def sources(self):
+        """실시간 응답 형식은 유지하고 검증용 해시는 내부에서만 쓴다."""
+        return [{k: v for k, v in item.items() if k != "sha256"} for item in self.evidence]
 
 
 # 모델이 처음 사용되는 경우 기본 예산을 사용한다.

@@ -10,7 +10,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 // 로컬 엔진과 주고받는 대화 데이터
-public class Turn { public string prompt, answer; }
+public class Turn { public long id; public string prompt, answer; public Source[] sources; }
 
 // 채팅 창에서 선택할 수 있는 프로젝트. id가 0이면 일반 대화다.
 public class Project {
@@ -22,8 +22,12 @@ public class Project {
 }
 
 // 답변에 참고한 파일과 줄 범위
-public class Source { public string path; public int start, end; }
+public class Source { public string path, method, status; public int start, end; }
+public class IndexedFile { public string path; public int chunks, vectors; }
 public class Reply {
+    public string root, content;
+    public IndexedFile[] entries;
+    public string[] excluded, document_skips;
     public string error, model, answer;
     public string[] rooms;
     public Turn[] rows;
@@ -37,6 +41,8 @@ public class Reply {
 public class Packet {
     public string type, request_id, content, finish_reason, code, message, model;
     public Source[] sources;
+    public int done, total;
+    public Reply report;
     public int? elapsed_ms, duration_ms, input_tokens, output_tokens, load_ms, prompt_eval_ms, generation_ms;
     public double? tokens_per_second, prompt_tokens_per_second;
 }
@@ -197,8 +203,10 @@ class Chat : Form {
     readonly Button copy = new Button { Text="답변 복사", Width=88, Height=31 };
     readonly Button logs = new Button { Text="로그 폴더", Width=88, Height=31 };
     readonly Button retry = new Button { Text="다시 준비", Width=88, Height=31, Visible=false };
-    readonly ComboBox projects = new ComboBox { Width=300, DropDownStyle=ComboBoxStyle.DropDownList, AccessibleName="프로젝트" };
+    readonly ComboBox projects = new ComboBox { Width=230, DropDownStyle=ComboBoxStyle.DropDownList, AccessibleName="프로젝트" };
     readonly Button folder = new Button { Text="폴더 추가", Width=88, Height=31 };
+    readonly Button manage = new Button { Text="프로젝트 관리", Width=116, Height=31, Enabled=false };
+    readonly Button vectors = new Button { Text="벡터 갱신", Width=92, Height=31 };
     readonly Label indexed = new Label { AutoSize=true, ForeColor=Muted, Margin=new Padding(8,8,0,0) };
     readonly Timer clock = new Timer { Interval=200 };
     readonly Stopwatch watch = new Stopwatch();
@@ -237,7 +245,7 @@ class Chat : Form {
     static string LogFolder { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"logs"); } }
 
     // 단건 요청의 통신 실패를 추적 번호가 있는 오류로 바꾼다.
-    static Reply Call(object request) {
+    internal static Reply Call(object request) {
         try { return InvokeEngine(request); }
         catch (Exception ex) { throw new Exception(Report(ex)); }
     }
@@ -310,6 +318,7 @@ class Chat : Form {
     void SetControls() {
         bool idle=!busy && active==null;
         rooms.Enabled=open.Enabled=fresh.Enabled=projects.Enabled=folder.Enabled=idle;
+        manage.Enabled=vectors.Enabled=idle && project!=0;
         send.Enabled=!busy;
         send.Text=active==null ? "보내기" : "중지";
         send.BackColor=active==null ? Accent : Bad;
@@ -356,7 +365,9 @@ class Chat : Form {
                 id=data.project_id;
                 project=id;
                 ShowProjects(data.projects);
-                var failures=data.failures ?? new string[0];
+                var warnings=new List<string>(data.failures ?? new string[0]);
+                warnings.AddRange(data.document_skips ?? new string[0]);
+                var failures=warnings.ToArray();
                 indexed.ForeColor=data.files>0 && !data.truncated && failures.Length==0 ? Good : Wait;
                 indexed.Text="색인 "+data.files+"개 · 갱신 "+data.updated+"개 · 삭제 "+data.removed+"개"
                     +(data.truncated ? " (한도 초과)" : "");
@@ -396,12 +407,59 @@ class Chat : Form {
         await SelectProject(0,path);
     }
 
+    // 채팅과 같은 중지 버튼을 사용하고 저장한 묶음의 진행률을 표시한다.
+    async Task UpdateVectors() {
+        if (busy || active!=null || closing || project==0) return;
+        var worker=active=new Worker();
+        SetControls();
+        indexed.ForeColor=Wait;
+        indexed.Text="벡터 준비 중…";
+        try {
+            await worker.Run(new { action="vectors", project_id=project }, item=>{
+                if (closing) return;
+                switch (item.type) {
+                    case "INDEX_PROGRESS": indexed.Text="벡터 저장 "+item.done+" / "+item.total; break;
+                    case "COMPLETED":
+                        indexed.ForeColor=Good;
+                        indexed.Text=item.done==0 ? "벡터 최신 상태" : "벡터 "+item.done+"개 갱신 완료";
+                        break;
+                    case "CANCELLED": indexed.Text="갱신 중지 · 다시 실행하면 이어서 처리"; break;
+                    case "ERROR":
+                        indexed.ForeColor=Bad;
+                        indexed.Text="벡터 갱신 실패";
+                        MessageBox.Show(this,item.message+"\n"+item.request_id,"벡터 갱신");
+                        break;
+                }
+            });
+        } catch (Exception ex) {
+            if (!closing) indexed.Text=worker.Forced ? "갱신 중지" : "갱신 실패 "+Report(ex);
+        } finally {
+            active=null;
+            if (!closing) SetControls();
+        }
+    }
+
     // 답변에 전달한 파일과 줄 번호를 번호순으로 표시한다.
+    internal static string LinePrefix(string path) {
+        switch (Path.GetExtension(path).ToLowerInvariant()) {
+            case ".pdf": case ".docx": case ".hwp": case ".hwpx": return "추출문 ";
+            default: return "";
+        }
+    }
+
     void ShowSources(Source[] sources) {
         var text=new StringBuilder("\n\n참고한 파일");
         if (sources==null) text.Append("   없음 (질문과 관련된 내용을 찾지 못했습니다)");
-        else for (int i=0;i<sources.Length;i++)
-            text.Append("\n  ["+(i+1)+"] "+sources[i].path+"   "+sources[i].start+"~"+sources[i].end+"줄");
+        else for (int i=0;i<sources.Length;i++) {
+            string method=sources[i].method=="hybrid" ? "혼합" : sources[i].method=="vector" ? "의미" : "키워드";
+            text.Append("\n  ["+(i+1)+"] "+sources[i].path+"   "+LinePrefix(sources[i].path)+sources[i].start+"~"+sources[i].end+"줄 · "+method);
+            switch (sources[i].status) {
+                case "changed": text.Append(" · 원문 변경 (답변 당시 줄 번호)"); break;
+                case "missing": text.Append(" · 파일 없음"); break;
+                case "unavailable": text.Append(" · 확인 불가"); break;
+                case "unchanged": text.Append(" · 원문 일치"); break;
+            }
+        }
         log.Write(text.ToString(),Muted,false);
     }
 
@@ -551,7 +609,9 @@ class Chat : Form {
                 answer.Clear();
                 foreach (var row in data.rows) {
                     Append("나",row.prompt+"\n\n");
-                    Append("RA-Free",row.answer+"\n\n");
+                    Append("RA-Free",row.answer);
+                    if (row.sources!=null && row.sources.Length>0) ShowSources(row.sources);
+                    log.Write("\n\n",Muted,false);
                 }
                 if (data.rows.Length>0) answer.Append(data.rows[data.rows.Length-1].answer);
                 status.Text=data.model;
@@ -614,7 +674,7 @@ class Chat : Form {
         layout.Controls.Add(bar,0,0); layout.SetColumnSpan(bar,2);
         var files=new FlowLayoutPanel { Dock=DockStyle.Fill,WrapContents=false,Margin=bar.Margin };
         files.Controls.AddRange(new Control[]{new Label {Text="프로젝트",ForeColor=Ink,AutoSize=true,
-            Margin=new Padding(0,7,8,0)},projects,folder,indexed});
+            Margin=new Padding(0,7,8,0)},projects,folder,manage,vectors,indexed});
         layout.Controls.Add(files,0,1); layout.SetColumnSpan(files,2);
         layout.Controls.Add(log,0,2); layout.SetColumnSpan(log,2);
         var hint=new Label { Text="Enter 전송   ·   Shift + Enter 줄바꿈   ·   최근 100회 표시",ForeColor=Muted,AutoSize=true,Margin=new Padding(0,3,0,0) };
@@ -632,13 +692,25 @@ class Chat : Form {
         opacity.ValueChanged+=(s,e)=>ApplyOpacity();
         layout.Controls.Add(input,0,5); layout.Controls.Add(send,1,5);
         Controls.Add(layout);
-        foreach (var b in new[]{open,fresh,copy,logs,retry,folder,send}) {
+        foreach (var b in new[]{open,fresh,copy,logs,retry,folder,manage,vectors,send}) {
             b.FlatStyle=FlatStyle.Flat; b.FlatAppearance.BorderSize=0;
             b.ForeColor=b==send ? Color.White : Ink; b.BackColor=b==send ? Accent : Soft;
         }
         ShowProjects(new Project[0]);
         Shown+=async (s,e)=>{await Run(false);await LoadProjects();await Prepare();};
         projects.SelectionChangeCommitted+=async (s,e)=>await SelectProject(((Project)projects.SelectedItem).id,null);
+        manage.Click+=async (s,e)=>{
+            if (busy || active!=null || project==0) return;
+            var selected=(Project)projects.SelectedItem;
+            using (var dialog=new ProjectManager(project,selected.name,current)) {
+                dialog.ShowDialog(this);
+                if (dialog.Changed && !closing) {
+                    indexed.Text="색인 정보 갱신 완료";
+                    await LoadProjects();
+                }
+            }
+        };
+        vectors.Click+=async (s,e)=>await UpdateVectors();
         folder.Click+=async (s,e)=>await AddFolder();
         retry.Click+=async (s,e)=>await Prepare();
         copy.Click+=(s,e)=>CopyAnswer();
@@ -658,9 +730,9 @@ class Chat : Form {
         Application.SetCompatibleTextRenderingDefault(false);
         if (args.Length==1 && args[0]=="--check") {
             try {
-                using (var form=new Chat()) {
+                using (var form=new Chat()) using (var manager=new ProjectManager(1,"check","default")) {
                     var data=Call(new { action="load", session="default" });
-                    return data.error==null && data.rows!=null && form.Controls.Count>0 ? 0 : 1;
+                    return data.error==null && data.rows!=null && form.Controls.Count>0 && manager.CheckView() ? 0 : 1;
                 }
             } catch { return 2; }
         }

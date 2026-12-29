@@ -1,6 +1,6 @@
 # RA-Free | Claude Code 인수인계 — 스트리밍 3차
 
-**작성 기준 2026-12-29 · 1차 엔진과 2차 성능 관리 완료 · 3차 사용자 실행 환경 완료 · 키워드 RAG 1단계 완료**
+**작성 기준 2026-12-29 · 1차 엔진과 2차 성능 관리 완료 · 3차 사용자 실행 환경 완료 · 하이브리드 RAG 10-8 완료**
 
 스트리밍 1~3차는 모두 구현됐다. 다시 구현하지 말고 아래 내용을 유지보수와 회귀 검증 기준으로 사용한다. 남은 확인 사항은 8장에 있다. 작업 전에는 현재 파일과 이 문서가 일치하는지 확인하고 완료된 부분을 보존한다.
 
@@ -23,8 +23,8 @@ Windows에서 `RA-Free.exe`를 더블클릭하면 채팅 창이 곧바로 열리
 | AI | `ollama` / `qwen3:4b-instruct`, `127.0.0.1:11434`, 모델 저장소 `R:\AI\Ollama\models` |
 | PC | RTX 3050 Ti Laptop 4GB, RAM 16GB. 컨텍스트 4096, 출력 예약 1024가 초기값 |
 | 서버 | FastAPI / Uvicorn, `127.0.0.1:8000`. 로컬 단일 사용자용이며 별도 인증 없음 |
-| 저장소 | SQLite `data/ra_free.db`, SQLAlchemy, Alembic `007 (head)`. 005에서 파일 색인 테이블을 추가했다. |
-| 기준 검증 | 테스트 61개 통과(1·2차 27개, 3차 14개, RAG 20개). 2차 동일 출력 4회씩 측정한 중앙값은 일반 422ms, 스트리밍 완료 421.5ms, 첫 본문 78ms. 짧은 입력의 참고치이며 성능 보장값은 아니다. |
+| 저장소 | SQLite `data/ra_free.db`, SQLAlchemy, Alembic `009 (head)`. 005에서 파일 색인 테이블을 추가했다. |
+| 기준 검증 | 테스트 92개 통과. 2차 동일 출력 4회씩 측정한 중앙값은 일반 422ms, 스트리밍 완료 421.5ms, 첫 본문 78ms. 짧은 입력의 참고치이며 성능 보장값은 아니다. |
 
 `.env`는 평문 설정 파일이다. 내용을 출력하거나 키를 문서·로그에 복사하지 않는다. `.venv`, 모델 파일, 사용자 대화 DB와 백업을 보존한다. 이 작업 공간은 인수인계 당시 Git 저장소가 아니었다. 수정 전 복구 가능한 소스와 기존 EXE 사본을 확보한다. `claude-code-docs-main/`은 참고 문서로만 둔다.
 
@@ -142,7 +142,7 @@ $py = '.\.venv\Scripts\python.exe'
 PowerShell 실행 정책 때문에 스크립트가 실행되지 않으면 정책을 바꾸지 않고 프로젝트 루트에서 같은 컴파일러를 직접 실행한다.
 
 ```powershell
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /out:RA-Free.exe desktop\Chat.cs
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /out:RA-Free.exe desktop\Chat.cs desktop\ProjectManager.cs
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
 $r = Start-Process -FilePath (Resolve-Path .\RA-Free.exe) -ArgumentList '--check' -WindowStyle Hidden -Wait -PassThru
 if ($r.ExitCode -ne 0) { throw "EXE check failed $($r.ExitCode)" }
@@ -186,7 +186,7 @@ if ($r.ExitCode -ne 0) { throw "EXE check failed $($r.ExitCode)" }
 
 - [ ] 임베딩을 추가한 하이브리드 검색. 낱말이 다른 질문(로그인 ↔ login)을 보완한다.
 - [ ] 참고한 파일을 DB에 저장해 대화를 다시 열 때도 표시한다.
-- [ ] PDF·Word·HWP 글자 추출.
+- [x] PDF·DOCX·HWP 5.x·HWPX 본문 추출.
 
 
 ## 10. RAG 안정성 보강 (006)
@@ -199,3 +199,27 @@ if ($r.ExitCode -ne 0) { throw "EXE check failed $($r.ExitCode)" }
 ## 11. 10-6 벡터 저장 (007)
 
 전체 테스트 66개 통과. 실행 방법은 개발방향.md 참고. 다음은 10-7 검색 통합이며 프로젝트와 모델 버전이 일치하는 캐시만 사용한다.
+
+## 12. 10-7 하이브리드 검색
+
+검색 API는 ra_free/rag/hybrid.py의 search를 사용한다. 전체 테스트 72개 통과. 다음 작업은 10-8에서 기존 search.find의 자동 갱신과 후속 질문 처리를 유지하며 대화 엔진에 연결하는 것이다. 평가 시 benchmark_rag.py --project-id 1 --cached를 사용한다.
+
+## 13. 10-8 채팅 연결
+
+- 로컬 프로젝트 질문은 search.find에서 자동 재색인 후 hybrid.search를 호출한다. 외부 제공자와 일반 대화는 검색을 건너뛴다.
+- desktop_bridge.py --stream의 vectors 작업은 START, INDEX_PROGRESS, COMPLETED 또는 중지·오류를 전달한다. 선택 프로젝트의 벡터 갱신은 수동이다.
+- 75개 테스트, EXE --check, 임시 프로젝트에서 실제 Ollama 스트리밍 검증 완료. 다음은 11번 답변별 근거 저장 및 복원이다.
+
+## 14. 11단계 답변 출처 저장과 복원
+
+008 answer_sources는 완료 답변의 messages.id에 연결한다. 색인 초기화 후에도 남는다. 출처 원문은 복제하지 않는다. API와 EXE는 이력을 열 때 원문 상태를 검사한다. 81개 테스트 통과. 코드 탐색 순서는 개발방향.md 상단을 참고한다. 다음은 12단계 프로젝트 관리 화면이다.
+
+## 15. 12단계 프로젝트 관리 화면
+
+desktop/ProjectManager.cs와 Chat.cs를 desktop/build.ps1로 함께 빌드한다. 관리 화면 진단은 RA-Free.exe --check로 실행한다. overview와 preview는 단건 조회, reindex와 vectors는 Worker의 진행률·중지 프로토콜을 사용한다. DB 008 유지. 86개 테스트 통과. 구조도 07 탭에 경로를 정리했다.
+
+## 16. 13단계 문서 검색
+
+009 document_skips와 pypdf 추가. 암호 문서, 스캔 이미지 OCR, 구형 DOC는 지원하지 않는다. Windows HWP는 한글 앱을 실행하지 않고 본문 스트림을 읽는다. 사용법과 한도는 README.md에 있다. 다음은 14 모델 관리 및 라우팅이다.
+
+HWP 형식 참고 자료 — 이 소프트웨어는 (주)한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.

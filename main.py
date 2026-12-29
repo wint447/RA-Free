@@ -23,7 +23,8 @@ def load_env():
 # 답변과 섞이지 않도록 참고한 파일과 줄 번호를 오류 출력에 표시한다.
 def print_sources(sources):
     for number, item in enumerate(sources or [], 1):
-        print(f"참고 [{number}] {item['path']}:{item['start']}-{item['end']}", file=sys.stderr)
+        method = {"hybrid": "혼합", "vector": "의미"}.get(item.get("method"), "키워드")
+        print(f"참고 [{number}] {item['path']}:{item['start']}-{item['end']} ({method})", file=sys.stderr)
 
 
 # 첫 조각부터 터미널에 바로 표시하며 Ctrl+C로 스트림을 닫는다.

@@ -1,9 +1,10 @@
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from .database import db_engine
 from .rag import index
-from .rag.search import lookup
+from .rag import hybrid
 
 
 # 등록할 프로젝트 폴더의 전체 경로와 선택적 이름을 검증한다.
@@ -48,12 +49,13 @@ def router(path):
         guarded(index.clear, project_id)
         return Response(status_code=204)
 
-    # AI를 호출하지 않고 질문에 어떤 파일 조각이 선택되는지 확인한다.
+    # 채팅 모델 호출 없이 현재 색인을 검색한다.
     @routes.get("/{project_id}/search")
-    def search(project_id: int, q: str = Query(min_length=1, max_length=1000)):
+    def search(project_id: int, q: str = Query(min_length=1, max_length=1000),
+               mode: Literal["hybrid", "keyword"] = "hybrid"):
         guarded(index.project_root, project_id)
-        with db_engine(path).connect() as db:
-            return [dict(path=r["path"], start=r["start_line"], end=r["end_line"], content=r["content"])
-                    for r in lookup(db, project_id, q)]
+        return [dict(path=r["path"], start=r["start_line"], end=r["end_line"],
+                     content=r["content"], score=r["score"], sources=r["sources"])
+                for r in hybrid.search(path, project_id, q, mode=mode)]
 
     return routes

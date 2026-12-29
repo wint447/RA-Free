@@ -7,16 +7,17 @@ from sqlalchemy.exc import SQLAlchemyError
 from ..database import db_engine
 from ..database.models import ProjectFile
 from ..diagnostics import event, trace
+from .documents import FORMATS
 from .index import refresh
 from .terms import pairs, query_words
 
 LIMIT = 5
 PER_FILE = 2
-QUERY = """SELECT f.path, c.start_line, c.end_line, c.content, bm25(chunk_search, 4.0, 1.0) AS rank
+QUERY = """SELECT f.path, f.sha256, c.start_line, c.end_line, c.content, bm25(chunk_search, 4.0, 1.0) AS rank
     FROM chunk_search JOIN file_chunks c ON c.id=chunk_search.rowid
     JOIN project_files f ON f.id=c.file_id
     WHERE chunk_search MATCH ? AND f.project_id=? ORDER BY rank LIMIT 60"""
-OVERVIEW = """SELECT f.path, c.start_line, c.end_line, c.content, 0 AS rank FROM file_chunks c
+OVERVIEW = """SELECT f.path, f.sha256, c.start_line, c.end_line, c.content, 0 AS rank FROM file_chunks c
     JOIN project_files f ON f.id=c.file_id
     WHERE f.project_id=? AND lower(f.path) LIKE 'readme%' ORDER BY f.path, c.id LIMIT 2"""
 
@@ -68,11 +69,12 @@ def find(path, project_id, question, previous="", limit=LIMIT):
         except (SQLAlchemyError, OSError, ValueError) as exc:
             # 갱신하지 못해도 마지막 색인으로 답변을 계속한다.
             event("rag.refresh_failed", exc=exc)
-        with db_engine(path).connect() as db:
-            rows = lookup(db, project_id, question, limit)
-            if not rows and previous and not query_words(question):
-                rows = lookup(db, project_id, previous + "\n" + question, limit)
-            return rows
+        # hybrid가 이 모듈의 키워드 검색을 재사용하므로 요청 시 불러온다.
+        from .hybrid import search
+        rows = search(path, project_id, question, limit=limit)
+        if not rows and previous and not query_words(question):
+            rows = search(path, project_id, previous + "\n" + question, limit=limit)
+        return rows
 
 
 # 예산 안에 들어가는 조각만 번호를 붙여 질문 앞에 배치하고 출처 목록을 반환한다.
@@ -83,13 +85,18 @@ def attach(rows, question, room, count):
     blocks, sources = [], []
     room -= count(guide) + 16
     for row in rows:
-        block = (f"[{len(blocks) + 1}] {row['path']} ({row['start_line']}-{row['end_line']}줄)\n"
+        label = "추출문 " if row["path"].lower().endswith(tuple(FORMATS)) else ""
+        block = (f"[{len(blocks) + 1}] {row['path']} ({label}{row['start_line']}-{row['end_line']}줄)\n"
                  f"{row['content']}\n---")
         size = count(block) + 4
         if size <= room:
             room -= size
             blocks.append(block)
-            sources.append(dict(path=row["path"], start=row["start_line"], end=row["end_line"]))
+            source = dict(sha256=row["sha256"], path=row["path"], start=row["start_line"], end=row["end_line"])
+            methods = row.get("sources", [])
+            if "vector" in methods:
+                source["method"] = "hybrid" if "keyword" in methods else "vector"
+            sources.append(source)
     if not blocks:
         return question, []
     return "\n\n".join([guide, *blocks, "질문: " + question]), sources

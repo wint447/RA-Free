@@ -6,9 +6,11 @@ from pathlib import Path
 import re
 
 from ..core.token_manager import count_tokens
+from .documents import FORMATS, MAX_FILE
 
 EXTENSIONS = set("""py pyi cs js jsx ts tsx java kt c h cpp hpp go rs rb php swift sql ps1 sh bat
     html css scss vue svelte xml xaml csproj sln json toml ini cfg yml yaml md rst txt""".split())
+EXTENSIONS.update(ext[1:] for ext in FORMATS)
 SKIP_DIRS = {"data", "logs", "backup", "backups", "node_modules", "__pycache__", "venv", "env", "dist", "build", "bin", "obj", "target"}
 # 비밀정보가 들어 있을 가능성이 높은 파일은 확장자와 관계없이 제외한다.
 SECRETS = ("*.env", "*.env.*", "*secret*", "*credential*", "*password*", "id_rsa*", "*private*key*",
@@ -65,9 +67,17 @@ CREDENTIAL = re.compile(
 
 
 # 링크를 따라가지 않고 허용된 소스와 문서만 찾으며 한도 초과 여부를 함께 반환한다.
-def scan(root, failures=None):
+def byte_limit(path):
+    return MAX_FILE if Path(path).suffix.lower() in FORMATS else MAX_BYTES
+
+
+def scan(root, failures=None, *, excluded=None, check=None):
     root = Path(root)
     failures = [] if failures is None else failures
+
+    def skip(path, reason):
+        if excluded is not None:
+            excluded.append(f"{path} ({reason})")
 
     def report(exc):
         name = Path(exc.filename or root).relative_to(root).as_posix()
@@ -76,33 +86,45 @@ def scan(root, failures=None):
     rules = load_rules(root)
     found, total = [], 0
     for folder, dirs, files in os.walk(root, onerror=report):
+        if check:
+            check()
         base = Path(folder).relative_to(root).as_posix()
         prefix = "" if base == "." else base + "/"
         allowed = []
         for d in sorted(dirs):
             if d.startswith(".") or d.lower() in SKIP_DIRS or ignored(rules, prefix + d, d, True):
+                skip(prefix + d + "/", "폴더 제외 규칙")
                 continue
             try:
                 if safe_path(root, Path(folder) / d):
                     allowed.append(d)
+                else:
+                    skip(prefix + d + "/", "외부 경로 또는 링크")
             except (OSError, RuntimeError):
                 failures.append(prefix + d + " (경로 확인 실패)")
         dirs[:] = allowed
         for name in sorted(files):
             low = name.lower()
-            if (low[0] == "." or low.rpartition(".")[2] not in EXTENSIONS or "." not in low
-                    or any(fnmatch(low, p) for p in (*SECRETS, *SKIP_FILES))
-                    or ignored(rules, prefix + name, name, False)):
+            if low.startswith((".", "~$", "~lock.")) or any(fnmatch(low, p) for p in SECRETS):
+                skip(prefix + name, "숨김 또는 인증 파일")
+                continue
+            if "." not in low or low.rpartition(".")[2] not in EXTENSIONS:
+                skip(prefix + name, "지원하지 않는 형식")
+                continue
+            if any(fnmatch(low, p) for p in SKIP_FILES) or ignored(rules, prefix + name, name, False):
+                skip(prefix + name, "파일 제외 규칙")
                 continue
             file = Path(folder) / name
             try:
                 if not safe_path(root, file):
+                    skip(prefix + name, "외부 경로 또는 링크")
                     continue
                 info = file.stat()
             except (OSError, RuntimeError):
                 failures.append(prefix + name + " (파일 정보 확인 실패)")
                 continue
-            if not 0 < info.st_size <= MAX_BYTES:
+            if not 0 < info.st_size <= byte_limit(file):
+                skip(prefix + name, "빈 파일 또는 크기 초과")
                 continue
             if len(found) >= MAX_FILES or total + info.st_size > MAX_TOTAL:
                 return found, True

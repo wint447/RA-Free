@@ -17,7 +17,10 @@ def history(path, provider, model, session, limit=None, offset=0, *, project_id=
     with db_engine(path).connect() as db:
         if limit is None:
             limit = settings.history_turns(db)
-        return messages.history(db, provider, model, session, limit, offset, project_id)
+        rows = messages.history(db, provider, model, session, limit, offset, project_id)
+        if project_id is not None and rows:
+            messages.restore_sources(db, project_id, rows)
+        return rows
 
 
 # 요청한 프로젝트의 대화방 목록을 조회한다.
@@ -45,6 +48,7 @@ def save(path, scope, prompt, answer, duration_ms, *, project_id=None, context=N
             if db.get(ModelSettings, model_id) is None:
                 db.add(ModelSettings(model_id=model_id))
             db.add(ContextLog(message_id=reply.id, **context.stats))
+            messages.save_sources(db, reply.id, context.evidence)
             if context.summary:
                 through_id, content = context.summary
                 db.merge(Summary(session_id=sid, through_id=through_id, content=content))
