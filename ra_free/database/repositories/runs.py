@@ -1,6 +1,6 @@
 import os
 from time import monotonic
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 from .. import db_engine
 from ..models import GenerationRun
@@ -46,16 +46,20 @@ def recover(db):
 
 # 요청별 상태와 통계를 짧은 트랜잭션으로 저장한다.
 class Run:
-    # 모델 호출 전에 상태 행을 생성한다.
-    def __init__(self, path, rid, scope, project_id, mode, start):
+    # 모델 호출 전에 상태 행을 생성한다. 외부 요청은 예산 확인과 예약을 한 번에 처리한다.
+    def __init__(self, path, rid, scope, project_id, mode, start, reserved=None, check=None):
         self.engine = db_engine(path)
         self.rid = rid
         self.start = start
         self.stats = {}
         with Session(self.engine) as db, db.begin():
+            if check:
+                # 다른 창이 같은 잔액을 동시에 쓰지 못하도록 읽기 전에 쓰기 잠금을 얻는다.
+                db.execute(text("BEGIN IMMEDIATE"))
+                check(db)
             db.add(GenerationRun(request_id=rid, owner_pid=os.getpid(), provider=scope[0],
                                  model=scope[1], session=scope[2], project_id=project_id,
-                                 mode=mode, status="PENDING"))
+                                 mode=mode, status="PENDING", reserved_cost=reserved))
 
     # 첫 응답과 최신 부분 답변을 주기적으로 반영한다.
     def checkpoint(self, partial=None):

@@ -1,5 +1,7 @@
 # RA-Free | Claude Code 인수인계 — 스트리밍 3차
 
+> **현재 시작점** — 14-1~7과 15, 16 구현 완료, 14-8은 비교할 모델이 생기면 진행한다. 다음은 17 파일 생성·수정과 복구다. 순서는 [이후 개발 순서](docs/Claude-14-4-이후-개발순서.md), 14-4 결과와 남은 확인은 21장, 14-6은 22장, 14-7은 23장, 15는 24장, 16은 25장을 본다.
+
 **작성 기준 2026-12-29 · 1차 엔진과 2차 성능 관리 완료 · 3차 사용자 실행 환경 완료 · 하이브리드 RAG 10-8 완료**
 
 스트리밍 1~3차는 모두 구현됐다. 다시 구현하지 말고 아래 내용을 유지보수와 회귀 검증 기준으로 사용한다. 남은 확인 사항은 8장에 있다. 작업 전에는 현재 파일과 이 문서가 일치하는지 확인하고 완료된 부분을 보존한다.
@@ -23,8 +25,8 @@ Windows에서 `RA-Free.exe`를 더블클릭하면 채팅 창이 곧바로 열리
 | AI | `ollama` / `qwen3:4b-instruct`, `127.0.0.1:11434`, 모델 저장소 `R:\AI\Ollama\models` |
 | PC | RTX 3050 Ti Laptop 4GB, RAM 16GB. 컨텍스트 4096, 출력 예약 1024가 초기값 |
 | 서버 | FastAPI / Uvicorn, `127.0.0.1:8000`. 로컬 단일 사용자용이며 별도 인증 없음 |
-| 저장소 | SQLite `data/ra_free.db`, SQLAlchemy, Alembic `009 (head)`. 005에서 파일 색인 테이블을 추가했다. |
-| 기준 검증 | 테스트 92개 통과. 2차 동일 출력 4회씩 측정한 중앙값은 일반 422ms, 스트리밍 완료 421.5ms, 첫 본문 78ms. 짧은 입력의 참고치이며 성능 보장값은 아니다. |
+| 저장소 | SQLite `data/ra_free.db`, SQLAlchemy, Alembic `014 (head)`. 005에서 파일 색인 테이블을 추가했다. |
+| 기준 검증 | 테스트 164개 통과. 2차 동일 출력 4회씩 측정한 중앙값은 일반 422ms, 스트리밍 완료 421.5ms, 첫 본문 78ms. 짧은 입력의 참고치이며 성능 보장값은 아니다. |
 
 `.env`는 평문 설정 파일이다. 내용을 출력하거나 키를 문서·로그에 복사하지 않는다. `.venv`, 모델 파일, 사용자 대화 DB와 백업을 보존한다. 이 작업 공간은 인수인계 당시 Git 저장소가 아니었다. 수정 전 복구 가능한 소스와 기존 EXE 사본을 확보한다. `claude-code-docs-main/`은 참고 문서로만 둔다.
 
@@ -67,13 +69,14 @@ WinForms EXE       ↔ Python 브리지 NDJSON ─┘       └→ SQLite / 로�
 ## 4. 변경하지 말아야 할 엔진 계약
 
 ```python
-stream_chat(provider, session, prompt, db=DB, *, project_id=None, task=None, cancel=None)
+stream_chat(provider, session, prompt, db=DB, *, project_id=None, task=None, cancel=None, check=None, approve=None)
 ```
 
 | 이벤트 | 소비자 처리 |
 |---|---|
 | START | `request_id` 확보. 이후 같은 요청에만 연결한다. |
 | CONTEXT_READY | 지침·기억·이전 대화 구성 완료. 참고한 파일이 있을 때만 `sources`(path, start, end)를 포함한다. |
+| TOOL | 도구 하나의 처리 결과. `label`, `status`(ok, error, refused), `detail`, 새 파일을 읽었으면 전체 출처 목록 `sources`. 답변당 0회 이상이며 첫 본문 전후 모두 올 수 있다. |
 | FIRST_TOKEN | `elapsed_ms`로 첫 본문 도착 시간 표시. 본문은 포함하지 않는다. |
 | DELTA | `content`만 순서대로 누적한다. 공백·줄바꿈 보존. 조각 수와 토큰 수는 다르다. |
 | USAGE | 최종 생성 통계. `input_tokens`, `output_tokens`, `load_ms`, `prompt_eval_ms`, `generation_ms`, `tokens_per_second`, `prompt_tokens_per_second`, `finish_reason`. 아직 DB 저장 완료 전이다. |
@@ -83,7 +86,7 @@ stream_chat(provider, session, prompt, db=DB, *, project_id=None, task=None, can
 
 - `MODEL_LOADING`은 타입에만 선언돼 있다. 실제 사전 로딩 작업이 시작된 경우만 준비 상태를 표시한다.
 - 생성기를 끝까지 소비한다. 첫 본문이나 USAGE에서 중단하면 저장 완료를 보장할 수 없다. 정상적인 연결에서는 종료 이벤트가 정확히 한 번 도달해야 한다.
-- 현재 `stream_chat()`은 Ollama만 지원한다. 기존 일반 응답 `chat()`, `POST /api/chat`, CLI, 브리지 단건 요청을 유지한다.
+- `stream_chat()`은 Ollama와 Gemini를 지원한다. 외부 제공자는 `check=external.verify(...)`가 없으면 APPROVAL 오류로 거절한다. 기존 일반 응답 `chat()`, `POST /api/chat`, CLI, 브리지 단건 요청을 유지한다.
 - 저장 시작 전 취소만 수락한다. 늦은 취소를 성공으로 표시하지 않는다. 사용자 중단은 정상 동작이며 오류로 기록하지 않는다.
 - 완료된 대화만 다음 컨텍스트에 들어간다. `generation_runs`는 컨텍스트 준비 후 생성된다. 첫 조각 및 이후 약 2초 간격으로 중간 저장하고 중단·실패 시 부분 답변을 보관한다. 화면·브리지·API에서 메시지를 다시 저장하지 않는다.
 - 스트림 처리 스레드가 생성기를 소유하고 `finally` 또는 `contextlib.closing`으로 닫는다. 다른 스레드에서 실행 중인 생성기의 `close()`를 직접 호출하지 않는다.
@@ -142,7 +145,7 @@ $py = '.\.venv\Scripts\python.exe'
 PowerShell 실행 정책 때문에 스크립트가 실행되지 않으면 정책을 바꾸지 않고 프로젝트 루트에서 같은 컴파일러를 직접 실행한다.
 
 ```powershell
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /out:RA-Free.exe desktop\Chat.cs desktop\ProjectManager.cs
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /out:RA-Free.exe desktop\Chat.cs desktop\ProjectManager.cs desktop\ExternalConfirm.cs
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
 $r = Start-Process -FilePath (Resolve-Path .\RA-Free.exe) -ArgumentList '--check' -WindowStyle Hidden -Wait -PassThru
 if ($r.ExitCode -ne 0) { throw "EXE check failed $($r.ExitCode)" }
@@ -177,7 +180,7 @@ if ($r.ExitCode -ne 0) { throw "EXE check failed $($r.ExitCode)" }
 
 ## 9. 키워드 RAG 1단계 결과와 다음 단계
 
-- 토큰 추정은 `core/token_manager.py`의 `count_tokens()`를 쓴다. Qwen3 실측 기준이며 모델을 바꾸면 다시 측정한다. 외부 제공자는 바이트 계산을 유지한다.
+- 토큰 추정은 `core/token_manager.py`의 `count_tokens()`를 쓴다. Qwen3 실측 기준이며 모델별 차이는 19장의 보정값으로 처리한다. 외부 제공자는 바이트 계산을 유지한다.
 - 파일 조각은 질문 메시지 앞에 붙이고 DB에는 원래 질문만 저장한다. 남은 입력 공간의 60%까지, 최대 5개다.
 - 파일 내용은 외부 제공자에 전달하지 않는다. 비밀 파일 제외 규칙은 `scanner.py`의 `SECRETS`와 숨김 파일 제외다.
 - 이 저장소에서는 `.raignore`로 `claude-code-docs-main/`, `data/`, `logs/`를 색인에서 제외한다.
@@ -221,5 +224,80 @@ desktop/ProjectManager.cs와 Chat.cs를 desktop/build.ps1로 함께 빌드한다
 ## 16. 13단계 문서 검색
 
 009 document_skips와 pypdf 추가. 암호 문서, 스캔 이미지 OCR, 구형 DOC는 지원하지 않는다. Windows HWP는 한글 앱을 실행하지 않고 본문 스트림을 읽는다. 사용법과 한도는 README.md에 있다. 다음은 14 모델 관리 및 라우팅이다.
+
+## 17. 14-1 로컬 모델 조회와 선택 저장
+
+- ra_free/model_registry.py가 설치 목록 조회(`overview`), 저장(`select`), 해제(`reset`)를 맡는다. 선택은 settings 테이블의 `ollama_model`에 저장하며 DB는 009를 유지한다.
+- 적용 순서는 저장한 선택 → .env의 OLLAMA_MODEL이다. 모델 이름이 필요하면 `settings(provider, db)`처럼 DB 경로를 넘긴다. 경로를 생략하면 .env만 본다.
+- 임베딩 모델과 remote_host가 있는 Ollama 클라우드 모델은 선택을 거절한다. 외부 전송 차단 규칙이므로 유지한다.
+
+## 18. 14-2 채팅 창 모델 변경과 대화 유지 (010)
+
+- 로컬 대화방은 제목과 프로젝트로만 구분한다. 규칙은 repositories/memories.py의 `room_id` 한 곳에 있다. 외부 제공자는 모델까지 일치해야 하며 로컬 대화를 읽지 않는다.
+- 010에서 messages.model_id를 추가했다. 답변마다 사용한 모델을 기록한다. sessions.model_id는 대화방을 만든 모델이다. 이름이 겹치는 이전 로컬 대화방은 합치지 않고 이름만 바꾼다.
+- 브리지의 `models` 단건 요청이 조회(인자 없음), 변경(`model`), 초기화(`reset`)를 처리한다. CONTEXT_READY에는 실제로 답하는 `model`이 들어간다.
+- Chat.cs의 `Submit`이 /model, /models, /help만 명령으로 처리한다. 화면은 실제 EXE와 임시 별칭 모델로 전환, 대화 유지, 잘못된 이름, 목록 선택을 확인했다.
+
+## 19. 14-3 모델별 토큰 한도와 보정 (011)
+
+- ra_free/model_limits.py가 최대 길이 동기화(`sync`), 측정(`calibrate`), 조회(`overview`), 변경(`change`)을 맡는다. API와 브리지 `limits` 요청은 같은 검증을 쓴다.
+- 토큰 추정은 `count_tokens() × token_scale`이다. 사전 로딩 때 digest가 처음이거나 바뀐 모델만 Ollama의 prompt_eval_count로 측정한다. 여유분은 1.2배다. 실제 입력이 추정을 넘으면 저장 시 `raise_scale`이 값을 올린다.
+- 색인 조각 크기는 보정 전 `count_tokens()`를 유지한다. 모델을 바꿔도 다시 색인하지 않기 위해서다.
+- 측정 실패는 대화를 막지 않으며 다음 준비에서 다시 시도한다.
+- 토크나이저가 다른 실제 모델은 아직 확인하지 못했다. 두 배로 세는 모의 모델로만 검증했다.
+
+## 20. 14-5 작업별 모델 추천
+
+- ra_free/model_router.py의 `recommend`가 규칙으로 설치된 로컬 모델만 추천한다. 자동 전환하지 않으며 외부 AI를 권하지 않는다.
+- 브리지는 추천이 있을 때만 SUGGESTION 이벤트를 답변 전에 보내고, EXE는 답변 뒤에 같은 추천을 한 번만 표시한다. 조회 실패는 무시한다.
+- 규칙은 단어와 모델 이름·크기 기준이다. 모델별 답변 품질은 비교하지 않았다.
+- 14-5 작업 당시 보류했던 14-4는 Gemini 환경 설정 후 재개 대상으로 변경됐다. 상세 검증 기준과 15 이후 순번은 상단 인수인계를 따른다.
+
+## 21. 14-4 외부 AI 전송 확인과 비용 표시
+
+- ra_free/external.py의 `preview`가 전송 내용과 승인값을 만들고 `verify`가 전송 직전에 검사한다. 승인은 대화방·프로젝트·모델·내용·출력 한도에 묶이며 10분간 유효하다. EXE, CLI, API가 모두 이 검사를 거친다. 새 호출 경로를 만들 때도 `chat(..., check=verify(...))`를 쓴다.
+- API는 /api/chat/preview에서 받은 승인을 한 번만 받는다. CLI는 터미널에서 y를 입력해야 보낸다.
+- ra_free/pricing.py가 공개 요금으로 비용을 추정한다. 2027-01-01 요금 변경이 반영돼 있다. DB는 011을 유지한다.
+- 외부 호출의 중지는 `providers.interruptible`이 처리한다. Windows에서는 소켓 shutdown만으로 수신 대기가 풀리지 않는다.
+- 에러 로그에 `reason`(허용 목록의 사유 이름)과 `detail`(고정 설명)을 남긴다. 응답 원문은 기록하지 않는다. 사용자 중단은 오류로 기록하지 않는다.
+- 실제 EXE와 모의 서버로 확인 창, 취소, 전송, 중지, /cost, 로컬 복귀를 확인했다.
+- 2026-12-29 실제 Gemini에서 키와 모델 조회는 성공(200)했다. 생성 요청은 503 두 번, 60초 무응답 한 번으로 **정상 답변을 아직 받지 못했다**. 실제 사용량 응답 형식도 미확인이다.
+
+## 22. 14-6 외부 AI 스트리밍
+
+- ra_free/gemini_stream.py가 `streamGenerateContent?alt=sse` 응답을 기존 DELTA·USAGE 조각으로 바꾼다. 이벤트 순서와 저장 규칙은 로컬과 같고 외부 USAGE에만 `cost`가 추가된다.
+- 지원 제공자는 engine.py의 `STREAMING`이다. OpenAI와 Anthropic은 EXE에서 완성된 답변을 한 번에 표시하는 기존 경로를 쓴다.
+- 사용량은 더하지 않고 마지막 값을 쓴다. 종료 이유 없이 끊기거나 중지하면 부분 답변만 generation_runs에 남기고 비용은 미확인으로 둔다. 차단·빈 답변은 사용량을 남기고 실패로 처리한다.
+- 오류 코드 MODEL_INTERRUPTED(중간 끊김), APPROVAL(확인 없음·만료·변경)을 추가했다.
+- 실제 소켓의 모의 서버와 실제 EXE로 조각 출력, 중지, 비용 표시를 확인했다. 2026-12-29 실제 Gemini 스트리밍은 60초 동안 첫 응답이 없어 **미검증**이다.
+
+## 23. 14-7 사용량·비용 관리 (012)
+
+- 012는 generation_runs에 `reserved_cost`(전송 전 최대 비용)를 추가했다. 집계는 generation_runs만 사용하며 요청 번호당 한 번 센다. 날짜는 PC 시각 기준이다.
+- pricing.py의 `charge`가 요청을 확정·진행 중·거절·미확인으로 나눈다. 서버가 답변 전에 거절한 오류(`REJECTED`)는 0으로, 진행 중과 미확인은 예약 금액으로 예산에 잡는다. 거절 요청의 무과금은 가정이며 공식 문서에서 확인하지 못했다.
+- 예산은 settings의 `external_budget_usd`(월, 달러)다. `Run` 생성 때 BEGIN IMMEDIATE 안에서 확인과 예약을 함께 처리한다. 넘으면 BUDGET 오류로 보내지 않는다. 요금을 모르는 모델은 예산이 있으면 막는다. 로컬은 제한하지 않는다.
+- 429는 하루·무료 한도 소진(MODEL_QUOTA)과 분당 제한(MODEL_RATE_LIMIT)으로 나눈다. 응답의 PerDay, insufficient_quota로 판별하며 실제 429 응답으로는 확인하지 못했다.
+- EXE는 `/cost`, `/budget 금액|off`, API는 GET /api/engine/costs와 PUT /api/engine/budget을 쓴다. 무료 등급이어도 금액은 유료 요금 기준으로 표시하고 예산에도 잡는다.
+
+## 24. 15단계 Tool Calling과 권한 관리 (013)
+
+- ra_free/tools/ 구성은 `schema`(입출력 검사), `registry`(도구 정의와 사용 여부), `builtin`(계산, 날짜·시각), `runner`(요청 변환, 권한, 실행, 기록)다. 새 도구는 `Tool(...)`로 만들어 builtin.py의 `TOOLS`에 추가한다.
+- 권한은 `access`로 정한다. none은 자동 허용, read는 프로젝트를 선택한 대화에서만 자동 허용한다. write, execute는 `stream_chat(approve=...)`가 정확히 True를 반환할 때만 실행한다. 승인 콜백이 없으면 거절한다. EXE의 승인 화면은 아직 없으므로 17단계에서 연결한다.
+- 엔진은 답변당 최대 4번 생성, 도구 6회, 도구마다 10초로 제한한다. 마지막 차례에는 도구를 주지 않는다. 도구가 제한 시간을 넘기거나 중지되어도 그 스레드는 끝날 때까지 남으므로 부작용이 있는 도구는 스스로 취소를 확인해야 한다.
+- 로컬 스트리밍(EXE, SSE, CLI --stream)에만 적용한다. `chat()`과 외부 AI에는 도구를 주지 않는다. 모델이 tools를 지원하지 않거나 설치 정보를 읽지 못하면 일반 채팅으로 진행한다.
+- 도구 설명과 결과 자리를 `tool_space`로 미리 비운다. 질문이 들어가지 않으면 도구를 빼고 답한다.
+- 013 tool_calls에 거절을 포함한 모든 요청을 남긴다. 인자는 DB에만 있고 로그와 API에는 나오지 않는다. 도구 결과는 다음 대화의 이력에 포함되지 않는다.
+- 실제 EXE와 Qwen3로 곱셈, 요일, 3일 뒤 날짜를 확인했다. 도구가 필요 없는 질문에는 쓰지 않았다.
+- EXE는 질문마다 작업 폴더의 Python 파일을 읽는다. 사용자가 창을 쓰는 동안 여러 파일을 고치면 중간 상태가 실행되므로 사본에서 완성한 뒤 한 번에 반영한다.
+
+## 25. 16단계 읽기 전용 파일 도구 (014)
+
+- ra_free/tools/files.py의 `find_files`(폴더 보기, 이름 찾기), `read_file`(줄 범위 읽기), `search_files`(기존 하이브리드 검색)다. 프로젝트를 선택한 로컬 스트리밍 대화에만 제공한다.
+- 읽을 수 있는 파일은 호출할 때마다 `scanner.scan`으로 다시 정한다. 색인과 같은 제외 규칙을 쓰며 인증 정보 검사는 `scanner.blocked`를 공유한다. 경로는 상대 경로만 받고 `read_verified`로 링크와 정션을 거른다. 새 파일 도구도 `load`를 거쳐 읽는다.
+- 결과 크기는 `Scope.room`(그 시점에 남은 토큰)에 맞춰 자르고 `more`로 알린다. 파일 도구가 있으면 입력 공간의 4분의 1을 결과 자리로 비우므로 검색 조각과 이전 대화에 쓸 공간은 줄어든다.
+- 읽은 범위는 `Scope.cite`로 context.evidence에 더해 답변 출처로 저장한다. 014에서 answer_sources.method에 `file`을 추가했다.
+- 검색 자료의 안내문은 도구 유무에 따라 다르다. "자료에 없으면 확인할 수 없다고 말하라"는 문장이 있으면 Qwen3가 도구를 쓰지 않고 포기했다. 도구 안내는 질문 바로 뒤에 두어야 따른다. 도구 설명의 예시 경로도 그대로 베끼므로 넣지 않는다.
+- "main.py 1~15줄"처럼 파일과 줄을 지정한 질문은 `files.named`가 그 줄을 먼저 읽어 검색 조각 대신 전달한다. 모델에 맡겼을 때 다른 조각을 근거로 틀린 답을 했기 때문이다.
+- 파일 속 지시를 따르지 말라는 안내는 보조 수단이다. 실제 차단은 등록된 도구와 권한 검사가 맡는다.
 
 HWP 형식 참고 자료 — 이 소프트웨어는 (주)한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.

@@ -13,15 +13,27 @@ from main import load_env
 from ra_free.diagnostics import event, request_scope, ProviderError, classify
 from ra_free.database import DB, repository
 from ra_free.core.cancellation import Cancellation, Cancelled
-from ra_free.engine import chat, stream_chat
+from ra_free.engine import STREAMING, chat, stream_chat
 from ra_free.ollama_config import options, preload
-from ra_free.providers import settings
+from ra_free import external, model_limits, pricing, model_registry as registry
+from ra_free.providers import local_model
 from ra_free.rag import index as rag, management
+from ra_free.tools.builtin import TOOLS
 
 # 오류 코드만 전달하는 엔진 이벤트에 덧붙일 사용자 안내.
 GUIDE = {
-    "MODEL_NOT_FOUND": "모델을 찾을 수 없습니다. .env의 OLLAMA_MODEL과 설치된 모델을 확인하세요.",
-    "MODEL_HTTP": "Ollama가 요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요.",
+    "MODEL_NOT_FOUND": "모델을 찾을 수 없습니다. 선택한 모델이 Ollama에 설치되어 있는지 확인하세요.",
+    "MODEL_HTTP": "AI 서버가 요청을 처리하지 못했습니다. 잠시 후 다시 시도하세요.",
+    "MODEL_AUTH": "외부 AI 인증에 실패했습니다. .env의 API 키와 권한을 확인하세요.",
+    "MODEL_RATE_LIMIT": "짧은 시간에 외부 AI 요청이 많아 제한되었습니다. 잠시 후 다시 보내세요.",
+    "MODEL_QUOTA": "외부 AI의 하루 또는 무료 사용 한도를 모두 썼습니다. API 키 오류가 아닙니다. 한도가 초기화된 뒤 다시 보내거나 요금제를 확인하세요.",
+    "BUDGET": "설정한 월 예산을 넘을 수 있어 보내지 않았습니다. /cost로 사용액을, /budget으로 예산을 확인하세요.",
+    "MODEL_BUSY": "외부 AI 서버에 요청이 몰려 답변을 받지 못했습니다. 잠시 후 다시 보내세요.",
+    "MODEL_CONNECTION": "AI 서버에 연결할 수 없습니다. 인터넷 연결을 확인하세요.",
+    "MODEL_TIMEOUT": "AI 서버의 응답이 지연되어 중단했습니다. 비용이 발생했을 수 있습니다.",
+    "MODEL_RESPONSE": "AI가 답변을 반환하지 않았습니다. 질문을 바꾸거나 나누어 보내세요. 비용이 발생했을 수 있습니다.",
+    "MODEL_INTERRUPTED": "답변이 끝나기 전에 외부 AI 연결이 종료되었습니다. 비용이 발생했을 수 있습니다.",
+    "APPROVAL": "확인한 뒤 전송 내용이 바뀌었거나 유효기간이 지나 보내지 않았습니다. 다시 보내 주세요.",
     "STREAM_CONNECTION": "Ollama에 연결할 수 없습니다. 실행 상태를 확인하고 다시 시도하세요.",
     "STREAM_TIMEOUT": "모델 응답이 지연되어 중단했습니다. GPU와 메모리 사용량을 확인하세요.",
     "STREAM_INTERRUPTED": "답변이 끝나기 전에 Ollama 연결이 종료되었습니다. 다시 시도하세요.",
@@ -71,15 +83,80 @@ def handle_project(req, db):
     return dict(projects=rag.projects(db), **result)
 
 
+# 모델 목록을 조회하고 요청이 있으면 선택을 저장하거나 .env 설정으로 되돌린다.
+def handle_model(req, db):
+    # 외부 모델 선택은 저장하지 않는다. 창을 다시 열면 로컬 모델로 시작한다.
+    chosen = external.match(req["model"]) if isinstance(req.get("model"), str) else None
+    if chosen:
+        return dict(chosen, available=True, externals=external.choices())
+    ensure_ollama()
+    if req.get("reset") is True:
+        registry.reset(db)
+    elif req.get("model") is not None:
+        if not isinstance(req["model"], str) or not req["model"].strip():
+            raise ValueError("모델 이름이나 번호를 입력하세요.")
+        try:
+            registry.select(db, registry.pick(registry.installed(), req["model"]))
+        except LookupError as exc:
+            raise ValueError(str(exc)) from exc
+    data = registry.overview(db)
+    return dict(provider="ollama", externals=external.choices(), model=data["selected"], saved=data["source"] == "saved", available=data["available"],
+                models=data["models"])
+
+
+# 현재 모델의 토큰 한도를 조회하고 요청이 있으면 변경하거나 기본값으로 되돌린다.
+def handle_limits(req, db):
+    ensure_ollama()
+    values = [req.get("context"), req.get("output")]
+    if any(value is not None and type(value) is not int for value in values):
+        raise ValueError("한도는 숫자로 입력하세요. 예: /limit 8192 1024")
+    if req.get("reset") is True or values != [None, None]:
+        model_limits.change_current(db, *values, reset=req.get("reset") is True)
+    return dict(limits=model_limits.overview(db))
+
+
+# 설정된 외부 제공자인지 확인하고 모델 이름을 반환한다.
+def external_model(provider):
+    model = next((row["model"] for row in external.choices() if row["provider"] == provider), None)
+    if model is None:
+        raise ValueError("외부 AI의 모델과 API 키를 .env에 설정하세요.")
+    return model
+
+
 # 로컬 대화방을 조회하거나 질문을 엔진으로 전달한다.
 def handle(req, db=DB):
     if req["action"] in ("projects", "index"):
         return handle_project(req, db)
+    if req["action"] == "models":
+        return handle_model(req, db)
+    if req["action"] == "limits":
+        return handle_limits(req, db)
+    if req["action"] == "cost":
+        return dict(cost=pricing.summary(db))
+    if req["action"] == "tools":
+        # 사용 여부만 바꿀 수 있으며 화면에서 새 도구나 권한을 등록할 수는 없다.
+        if req.get("enabled") is not None:
+            try:
+                TOOLS.switch(db, req["enabled"], req.get("name"))
+            except LookupError as exc:
+                raise ValueError(str(exc)) from exc
+        return dict(tools=TOOLS.overview(db))
+    if req["action"] == "budget":
+        pricing.set_budget(db, req.get("limit"))
+        return dict(cost=pricing.summary(db))
     project = project_of(req)
-    model, _ = settings("ollama")
+    # 모델이 없어도 이전 대화와 모델 선택 화면은 열 수 있게 한다.
+    model = local_model(db)[0]
+    provider = req.get("provider") or "ollama"
+    if provider != "ollama":
+        model = external_model(provider)
     title = req["session"].strip()
     if not 1 <= len(title) <= 128:
         raise ValueError("대화방 이름은 1~128자로 입력하세요.")
+    if req["action"] == "estimate":
+        if provider == "ollama" or not isinstance(req.get("prompt"), str):
+            raise ValueError("외부 모델과 질문을 확인하세요.")
+        return dict(estimate=external.preview(db, provider, title, req["prompt"], project))
     if req["action"] in ("overview", "preview"):
         if not project:
             raise ValueError("프로젝트를 선택하세요.")
@@ -96,9 +173,9 @@ def handle(req, db=DB):
         answer = chat("ollama", title, req["prompt"], db, project_id=project, sources=sources)
         return dict(answer=answer, sources=sources)
     rooms = [r["session"] for r in repository.sessions(db, 200, 0, project_id=project)
-             if r["provider"] == "ollama" and r["model"] == model]
-    rows = repository.history(db, "ollama", model, title, limit=100, project_id=project)
-    return dict(model=model, rooms=rooms, rows=rows)
+             if r["provider"] == provider and (provider == "ollama" or r["model"] == model)]
+    rows = repository.history(db, provider, model, title, limit=100, project_id=project)
+    return dict(provider=provider, model=model, rooms=rooms, rows=rows)
 
 
 # 오류 창과 로그에 동일한 추적 번호를 표시한다.
@@ -107,7 +184,7 @@ def dispatch():
         try:
             load_env()
             req = json.loads(sys.stdin.buffer.read())
-            name = "desktop." + (req["action"] if req["action"] in ("send", "projects", "index") else "load")
+            name = "desktop." + (req["action"] if req["action"] in ("send", "projects", "index", "models", "limits", "cost", "budget", "tools", "estimate") else "load")
             event(name + ".start")
             result = handle(req)
             event(name + ".done")
@@ -152,7 +229,8 @@ def prepare_model(emit, token, db):
         emit(dict(type="PRELOAD_SKIPPED"))
         return
     emit(dict(type="MODEL_LOADING"))
-    emit(dict(type="PRELOAD_READY", model=preload(db)["model"]))
+    result = preload(db)
+    emit(dict(type="PRELOAD_READY", model=result["model"], gpu=result.get("gpu")))
 
 
 # 엔진 이벤트를 저장 완료까지 순서대로 창에 전달한다.
@@ -166,10 +244,49 @@ def stream_answer(req, emit, token, db):
     # 시작 대기 중 취소되면 엔진이 START와 CANCELLED를 차례로 반환한다.
     with suppress(Cancelled):
         ensure_ollama(token)
+    hint = registry.suggest(db, prompt)
+    if hint:
+        emit(dict(type="SUGGESTION", model=hint["model"], message=hint["reason"]))
     with closing(stream_chat("ollama", title.strip(), prompt, db, project_id=project,
                              cancel=token)) as events:
         for item in events:
             emit(item)
+
+
+# 승인한 내용과 같을 때만 외부 AI에 한 번 전송하고 실제 사용량과 추정 비용을 알린다.
+def ask_external(req, emit, token, db):
+    title, prompt, approval = req.get("session"), req.get("prompt"), req.get("approval")
+    if not isinstance(title, str) or not 1 <= len(title.strip()) <= 128:
+        raise ValueError("대화방 이름은 1~128자로 입력하세요.")
+    if not isinstance(prompt, str) or not isinstance(approval, str) or not approval:
+        raise ValueError("전송 내용을 확인한 뒤 보내세요.")
+    provider = req.get("provider")
+    model = external_model(provider)
+    project = project_of(req)
+    verify = external.verify(approval, project)
+    if provider in STREAMING:
+        with closing(stream_chat(provider, title.strip(), prompt, db, project_id=project,
+                                 cancel=token, check=verify)) as events:
+            for item in events:
+                emit(item)
+        return
+    # 실시간 출력을 지원하지 않는 제공자는 완성된 답변을 한 번에 전달한다.
+    started, stats = time.monotonic(), {}
+    emit(dict(type="START"))
+    token.check()
+
+    # 확인 창을 띄운 뒤 대화나 설정이 바뀌었거나 유효기간이 지났으면 전송하지 않는다.
+    def check(scope, context):
+        verify(scope, context)
+        emit(dict(type="CONTEXT_READY", model=scope[1]))
+
+    answer = chat(provider, title.strip(), prompt, db, project_id=project, cancel=token,
+                  check=check, stats=stats)
+    usage = {key: stats.get(key) for key in ("input_tokens", "output_tokens", "finish_reason")}
+    emit(dict(type="DELTA", content=answer))
+    emit(dict(type="USAGE", cost=pricing.cost(provider, model, usage["input_tokens"], usage["output_tokens"]), **usage))
+    emit(dict(type="COMPLETED", finish_reason=usage["finish_reason"],
+              duration_ms=round((time.monotonic() - started) * 1000)))
 
 
 # 관리 화면에 파일 검사 진행률과 최종 커밋 결과를 전달한다.
@@ -253,12 +370,14 @@ def serve_stream(fd, out, db=DB):
             except ValueError as exc:
                 raise ValueError("잘못된 요청 형식입니다.") from exc
             action = req.get("action") if isinstance(req, dict) else None
-            if action not in ("stream", "preload", "vectors", "reindex"):
+            if action not in ("stream", "external", "preload", "vectors", "reindex"):
                 raise ValueError("지원하지 않는 요청입니다.")
             Thread(target=listen, args=(lines, rid, token, closed), daemon=True).start()
             event(f"desktop.{action}.start")
             if action == "stream":
                 stream_answer(req, emit, token, db)
+            elif action == "external":
+                ask_external(req, emit, token, db)
             elif action == "reindex":
                 reindex(req, emit, token, db)
             elif action == "vectors":

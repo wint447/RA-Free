@@ -1,14 +1,16 @@
 from functools import lru_cache
 from sqlalchemy import bindparam, select
 from sqlalchemy.orm import aliased
-from ..models import AIModel, AnswerSource, Conversation, Message, Project, Provider
+from ..models import AIModel, AnswerSource, Conversation, Message, Project
+from .memories import room_id
 from ...rag.verification import file_state
 
 
 # 질문과 답변의 연결을 ORM에 맡기고 한 번의 커밋으로 저장한다.
-def add_pair(db, session_id, prompt, answer):
+def add_pair(db, session_id, prompt, answer, model_id=None):
     question = Message(session_id=session_id, role="user", content=prompt)
-    reply = Message(session_id=session_id, role="assistant", content=answer, question=question)
+    reply = Message(session_id=session_id, role="assistant", content=answer, question=question,
+                    model_id=model_id)
     db.add_all([question, reply])
     return reply
 
@@ -26,18 +28,20 @@ def pairs():
 @lru_cache(maxsize=1)
 def history_query():
     query, reply = pairs()
-    query = (query.with_only_columns(Message.id, Message.content.label("prompt"), reply.content.label("answer"))
-             .join(Message.session).join(Conversation.model).join(AIModel.provider)
-             .where(Provider.code == bindparam("provider"), AIModel.name == bindparam("model"),
-                    Conversation.title == bindparam("title"),
-                    Conversation.project_id.is_not_distinct_from(bindparam("project")))
+    query = (query.with_only_columns(Message.id, Message.content.label("prompt"), reply.content.label("answer"),
+                                      AIModel.name.label("model"))
+             .outerjoin(AIModel, AIModel.id == reply.model_id)
+             .where(Message.session_id == bindparam("room"))
              .order_by(Message.id.desc()).limit(bindparam("size")).offset(bindparam("start")))
     return query
 
 
 # 최신 페이지의 대화 쌍을 과거부터 현재 순으로 반환한다.
 def history(db, provider, model, title, limit, offset, project_id=None):
-    params = dict(provider=provider, model=model, title=title, project=project_id, size=limit, start=offset)
+    room = room_id(db, (provider, model, title), project_id)
+    if room is None:
+        return []
+    params = dict(room=room, size=limit, start=offset)
     return [dict(row) for row in db.execute(history_query(), params).mappings()][::-1]
 
 

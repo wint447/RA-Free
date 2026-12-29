@@ -10,7 +10,7 @@ from ..database import db_engine, repository
 from ..database.models import FileChunk, Project, ProjectFile
 from ..diagnostics import trace
 from . import documents
-from .scanner import CREDENTIAL, byte_limit, decode, safe_path, scan, split
+from .scanner import blocked, byte_limit, decode, safe_path, scan, split
 from .terms import index_terms
 
 
@@ -115,8 +115,7 @@ def refresh(path, project_id, *, progress=None, check=None, excluded=None, retry
             skipped.pop(entry.path, None)
         else:
             text = decode(data)
-        if text is None or (file.suffix.lower() in {".json", ".ini", ".cfg", ".toml", ".yaml", ".yml", ".xml", ".txt"}
-                            and CREDENTIAL.search(text)):
+        if text is None or blocked(entry.path, text):
             failures.append(entry.path + (" (인코딩 또는 바이너리)" if text is None else " (인증 설정 제외)"))
             if entry.path in known:
                 gone.add(entry.path)

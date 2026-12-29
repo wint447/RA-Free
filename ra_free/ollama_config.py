@@ -16,16 +16,22 @@ def options(budget):
     return body
 
 
-# 모델을 실제 대화 생성 없이 동일한 컨텍스트 크기로 미리 올린다.
+# 모델을 실제 대화 생성 없이 동일한 컨텍스트 크기로 미리 올리고 처음 쓰는 모델은 토큰 수를 측정한다.
 def preload(path):
     from .providers import settings
     from .database import repository, db_engine
     from .core.context_manager import load_budget
+    from . import model_limits
     from sqlalchemy.orm import Session
 
     with trace("preload", "ollama"):
-        model, _ = settings("ollama")
+        model, _ = settings("ollama", path)
         repository.ensure_ready(path)
+        try:
+            digest = model_limits.sync(path, model)
+        except ProviderError:
+            # 연결 오류는 바로 아래의 로딩 요청에서 사용자에게 알린다.
+            digest = None
         with Session(db_engine(path)) as db:
             config = options(load_budget(db, "ollama", model))
         if config["keep_alive"] == 0:
@@ -38,7 +44,8 @@ def preload(path):
             with conn.getresponse() as response:
                 if response.status != 200 or json.load(response).get("done") is not True:
                     raise ProviderError("PRELOAD_FAILED", "모델 로딩 실패", response.status)
-            return {"model": model, "keep_alive": config["keep_alive"]}
+            model_limits.calibrate(path, model, digest, config)
+            return {"model": model, "keep_alive": config["keep_alive"], "gpu": model_limits.gpu_share(model)}
         except (HTTPException, OSError, ValueError, AttributeError) as exc:
             raise ProviderError("PRELOAD_FAILED", "Ollama 사전 로딩 실패") from exc
         finally:

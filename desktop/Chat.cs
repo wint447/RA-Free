@@ -10,7 +10,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 // 로컬 엔진과 주고받는 대화 데이터
-public class Turn { public long id; public string prompt, answer; public Source[] sources; }
+public class Turn { public long id; public string prompt, answer, model; public Source[] sources; }
 
 // 채팅 창에서 선택할 수 있는 프로젝트. id가 0이면 일반 대화다.
 public class Project {
@@ -23,6 +23,21 @@ public class Project {
 
 // 답변에 참고한 파일과 줄 범위
 public class Source { public string path, method, status; public int start, end; }
+// Ollama에 설치된 모델과 선택 가능 여부
+public class ModelInfo { public string name, parameters, reason; public long? size; public bool selectable, selected, coder; }
+// 현재 모델의 토큰 한도와 메모리 배치
+public class Limits { public string model; public int context, output; public int? max_context, gpu; public double scale; public bool measured; }
+// API 키가 설정된 외부 모델과 전송 전 예상 비용, 누적 비용
+public class External { public string provider, model; }
+public class Estimate { public string model, content, notice, approval; public int history, input_tokens, output_limit; public double? max_cost; public Budget budget; }
+// 외부 AI 월 예산과 이미 잡힌 금액
+public class Budget { public double limit, committed; }
+// 외부 모델 하나의 오늘과 이번 달 사용량
+public class ModelSpending { public string model; public int today_requests, month_requests, unknown; public double today_cost, month_cost; public long month_input, month_output; }
+public class Spending { public int today_requests, month_requests, requests, unknown, month_unknown, rejected, pending; public double today_cost, month_cost, cost, committed; public double? budget, remaining; public string checked_on; public ModelSpending[] models; }
+// 모델이 사용할 수 있는 도구와 권한
+public class ToolInfo { public string name, label, description, permission; public bool enabled; }
+public class ToolList { public bool enabled; public ToolInfo[] tools; }
 public class IndexedFile { public string path; public int chunks, vectors; }
 public class Reply {
     public string root, content;
@@ -32,6 +47,14 @@ public class Reply {
     public string[] rooms;
     public Turn[] rows;
     public Project[] projects;
+    public ModelInfo[] models;
+    public bool available;
+    public Limits limits;
+    public string provider;
+    public External[] externals;
+    public Estimate estimate;
+    public Spending cost;
+    public ToolList tools;
     public int project_id, files, updated, removed;
     public bool truncated;
     public string[] failures;
@@ -39,9 +62,11 @@ public class Reply {
 
 // Python 브리지가 한 줄씩 보내는 스트리밍 이벤트
 public class Packet {
-    public string type, request_id, content, finish_reason, code, message, model;
+    public string type, request_id, content, finish_reason, code, message, model, name, label, status, detail;
     public Source[] sources;
     public int done, total;
+    public int? gpu;
+    public double? cost;
     public Reply report;
     public int? elapsed_ms, duration_ms, input_tokens, output_tokens, load_ms, prompt_eval_ms, generation_ms;
     public double? tokens_per_second, prompt_tokens_per_second;
@@ -207,22 +232,26 @@ class Chat : Form {
     readonly Button folder = new Button { Text="폴더 추가", Width=88, Height=31 };
     readonly Button manage = new Button { Text="프로젝트 관리", Width=116, Height=31, Enabled=false };
     readonly Button vectors = new Button { Text="벡터 갱신", Width=92, Height=31 };
+    readonly ComboBox models = new ComboBox { Width=200, DropDownStyle=ComboBoxStyle.DropDownList, Enabled=false,
+        Margin=new Padding(0,0,10,0), AccessibleName="모델" };
     readonly Label indexed = new Label { AutoSize=true, ForeColor=Muted, Margin=new Padding(8,8,0,0) };
     readonly Timer clock = new Timer { Interval=200 };
     readonly Stopwatch watch = new Stopwatch();
     readonly StringBuilder answer = new StringBuilder();
     readonly TrackBar opacity = new TrackBar { Minimum=50, Maximum=100, Value=95, TickStyle=TickStyle.None,
-        SmallChange=1, LargeChange=5, AutoSize=false, Size=new Size(130,24), Margin=new Padding(0,2,0,0), AccessibleName="창 불투명도" };
-    readonly Label percent = new Label { AutoSize=true, ForeColor=Muted, Margin=new Padding(0,3,4,0) };
+        SmallChange=1, LargeChange=5, AutoSize=false, Size=new Size(130,24), Margin=new Padding(0,4,0,0), AccessibleName="창 불투명도" };
+    readonly Label percent = new Label { AutoSize=true, ForeColor=Muted, Margin=new Padding(0,5,4,0) };
     // 연한 회색 화면의 배경, 버튼, 글자와 상태별 색상
     static readonly Color Back = Color.FromArgb(236,238,240), Surface = Color.FromArgb(250,250,251);
     static readonly Color Soft = Color.FromArgb(217,220,224), Accent = Color.FromArgb(92,101,112);
     static readonly Color Ink = Color.FromArgb(45,50,56), Muted = Color.FromArgb(92,99,107);
     static readonly Color Good = Color.FromArgb(39,116,72), Wait = Color.FromArgb(146,94,10), Bad = Color.FromArgb(176,48,48);
     int project;
-    string current = "", phase = "";
-    bool busy, preparing, closing;
+    string current = "", phase = "", model = "", provider = "ollama";
+    const string Outside = " (외부)";
+    bool busy, preparing, again, closing;
     Worker active, warmup;
+    readonly HashSet<string> suggested = new HashSet<string>();
 
     // Python 실행이나 통신 실패를 민감한 내용 없이 기록하고 안내 문구를 만든다.
     static string Report(Exception ex) {
@@ -286,22 +315,32 @@ class Chat : Form {
 
     // 창을 멈추지 않고 Ollama와 모델을 준비하며 실패하면 재시도 버튼을 표시한다.
     async Task Prepare() {
-        if (preparing || closing) return;
+        if (closing) return;
+        if (preparing) { again=true; return; }
         preparing=true;
+        try {
+            // 준비 중에 모델이 바뀌었으면 새 모델을 한 번 더 준비한다.
+            do { again=false; await PrepareOnce(); } while (again && !closing);
+        } finally { preparing=false; }
+    }
+
+    // 현재 선택한 모델의 준비를 요청하고 결과를 표시한다.
+    async Task PrepareOnce() {
+        if (provider!="ollama") return;
         retry.Visible=false;
         SetReady("Ollama 준비 중…",Wait);
         try {
             warmup=new Worker();
             await warmup.Run(new { action="preload" }, item=>{
-                if (closing) return;
+                if (closing || provider!="ollama") return;
                 if (item.type=="MODEL_LOADING") SetReady("모델 로딩 중…",Wait);
-                else if (item.type=="PRELOAD_READY") SetReady("준비 완료",Good);
+                else if (item.type=="PRELOAD_READY") SetReady("준비 완료"+(item.gpu==null ? "" : " · GPU "+item.gpu+"%"),Good);
                 else if (item.type=="PRELOAD_SKIPPED") SetReady("사전 로딩 생략",Muted);
                 else if (item.type=="ERROR") PrepareFailed(item.message+"\n["+item.code+" / "+item.request_id+"]");
             });
         } catch (Exception ex) {
-            if (!closing) PrepareFailed(Report(ex));
-        } finally { preparing=false; }
+            if (!closing && provider=="ollama") PrepareFailed(Report(ex));
+        }
     }
 
     // 모델 준비 상태를 상단에 표시한다.
@@ -319,10 +358,256 @@ class Chat : Form {
         bool idle=!busy && active==null;
         rooms.Enabled=open.Enabled=fresh.Enabled=projects.Enabled=folder.Enabled=idle;
         manage.Enabled=vectors.Enabled=idle && project!=0;
+        models.Enabled=idle && models.Items.Count>0;
         send.Enabled=!busy;
         send.Text=active==null ? "보내기" : "중지";
         send.BackColor=active==null ? Accent : Bad;
     }
+
+    // 현재 모델을 목록에 표시하고 설치 목록에 없으면 임시 항목으로 보여준다.
+    void SetModel(string name, string row) {
+        model=name ?? "";
+        row=row ?? (provider=="ollama" ? model : model+Outside);
+        if (row.Length==0) { models.SelectedIndex=-1; return; }
+        if (!models.Items.Contains(row)) models.Items.Insert(0,row);
+        models.SelectedItem=row;
+    }
+
+    // 선택할 수 있는 모델만 목록에 넣는다. 사용할 수 없는 현재 모델도 확인할 수 있게 표시한다.
+    void ShowModels(Reply data) {
+        string row=null;
+        provider=data.provider ?? "ollama";
+        models.BeginUpdate();
+        // 외부 모델을 고를 때는 Ollama를 조회하지 않으므로 기존 목록을 유지한다.
+        if (data.models!=null) {
+            models.Items.Clear();
+            foreach (var item in data.models) {
+                if (item.selectable) models.Items.Add(item.name);
+                if (item.selected) row=item.name;
+            }
+            foreach (var item in data.externals) models.Items.Add(item.model+Outside);
+        }
+        SetModel(data.model,row);
+        models.EndUpdate();
+        SetControls();
+    }
+
+    // 시작할 때 설치 목록을 조용히 불러온다. 그사이 모델이 바뀌었거나 외부 모델을 쓰고 있으면 결과를 버린다.
+    async Task LoadModels() {
+        string before=model;
+        try {
+            var data=await Task.Run(()=>Call(new { action="models" }));
+            if (!closing && !busy && provider=="ollama" && model==before && data.error==null) ShowModels(data);
+        } catch (Exception) { /* 준비 실패 안내가 이미 표시되며 /model로 다시 조회할 수 있다. */ }
+    }
+
+    // 모델을 조회하거나 변경하고 바뀐 경우에만 새 모델을 준비한다.
+    async Task ChangeModel(object request, bool list) {
+        if (busy || active!=null || closing) return;
+        busy=true;
+        SetControls();
+        status.Text="모델 확인 중…";
+        string before=model, was=provider, shown=(string)models.SelectedItem;
+        bool changed=false;
+        try {
+            var data=await Task.Run(()=>Call(request));
+            if (closing) return;
+            if (data.error!=null) throw new Exception(data.error);
+            // 목록 조회는 사용 중인 외부 모델을 바꾸지 않는다.
+            if (list && was!="ollama") { log.Write(ModelList(data)+"현재 외부 모델 "+before+" 사용 중\n\n",Muted,true); status.Text=before; return; }
+            ShowModels(data);
+            changed=model!=before || provider!=was;
+            if (list) log.Write(ModelList(data),Muted,true);
+            if (changed && provider==was) log.Write("[모델 변경] "+(before.Length==0 ? "없음" : before)+" → "+(model.Length==0 ? "없음" : model)
+                +"   같은 대화를 이어서 사용합니다.\n\n",Good,true);
+            else if (!list && !changed) log.Write("[모델] 이미 "+model+" 모델을 사용 중입니다.\n\n",Muted,true);
+            if (!data.available) log.Write("[안내] 현재 모델을 사용할 수 없습니다. /model로 설치된 모델을 선택하세요.\n\n",Wait,true);
+            status.Text=model;
+        } catch (Exception ex) {
+            if (closing) return;
+            SetModel(before,shown);
+            log.Write("[모델 변경 실패] "+ex.Message+"\n\n",Bad,true);
+            status.Text="모델 변경 실패";
+        } finally {
+            busy=false;
+            if (!closing) { SetControls(); input.Focus(); }
+        }
+        if (!changed) return;
+        if (provider!=was) {
+            // 로컬과 외부 대화방은 분리되어 있으므로 해당 대화 이력으로 바꾼다.
+            await Run(false);
+            if (closing) return;
+            if (provider!="ollama") {
+                SetReady("외부 AI 사용 중",Wait);
+                retry.Visible=false;
+                log.Write("[외부 AI] "+model+" 모델을 사용합니다. 질문마다 전송 내용과 예상 비용을 확인한 뒤 보냅니다.\n로컬 AI와 나눈 대화와 프로젝트 파일은 보내지 않습니다. 돌아가기: /model reset\n\n",Wait,true);
+                return;
+            }
+            log.Write("[로컬 AI] "+model+" 모델로 돌아왔습니다. 외부 AI와 나눈 대화는 이어지지 않습니다.\n\n",Good,true);
+        }
+        await Prepare();
+    }
+
+    // 전송 전에 내용과 비용을 보여주고 승인하면 확인 번호를 반환한다. 취소하면 null이다.
+    async Task<string> Confirm(string room, string question) {
+        busy=true;
+        SetControls();
+        status.Text="전송 내용 확인 중…";
+        try {
+            var data=await Task.Run(()=>Call(new { action="estimate", provider, session=room, prompt=question, project_id=Key(project) }));
+            if (closing) return null;
+            if (data.error!=null) throw new Exception(data.error);
+            using (var dialog=new ExternalConfirm(data.estimate))
+                if (dialog.ShowDialog(this)==DialogResult.OK) return data.estimate.approval;
+            status.Text="보내지 않았습니다.";
+        } catch (Exception ex) {
+            if (closing) return null;
+            log.Write("[전송 준비 실패] "+ex.Message+"\n\n",Bad,true);
+            status.Text="보내지 않았습니다.";
+        } finally {
+            busy=false;
+            if (!closing) { SetControls(); input.Focus(); }
+        }
+        return null;
+    }
+
+    // 도구 목록을 표시하거나 전체 또는 하나의 사용 여부를 바꾼다.
+    async Task ToolCommand(string value) {
+        var parts=value.Split(new[]{' ','\t'},StringSplitOptions.RemoveEmptyEntries);
+        string mode=parts.Length==0 ? "" : parts[0].ToLowerInvariant();
+        if (parts.Length>2 || (mode!="" && mode!="on" && mode!="off")) {
+            log.Write("사용법: /tools   ·   /tools off   ·   /tools on   ·   하나만: /tools off calculate\n\n",Wait,true);
+            return;
+        }
+        try {
+            object request=mode=="" ? (object)new { action="tools" } : new { action="tools", enabled=mode=="on", name=parts.Length==2 ? parts[1] : null };
+            var data=await Task.Run(()=>Call(request));
+            if (closing) return;
+            if (data.error!=null) throw new Exception(data.error);
+            var text=new StringBuilder("로컬 모델이 쓰는 도구   ·   "+(data.tools.enabled ? "사용 중" : "모두 꺼짐")+"\n");
+            foreach (var item in data.tools.tools)
+                text.Append("  "+(data.tools.enabled && item.enabled ? "●" : "○")+" "+item.label+" ("+item.name+")   ·   "+item.permission+"\n      "+item.description+"\n");
+            log.Write(text+"외부 AI에는 도구를 제공하지 않습니다. 도구를 지원하지 않는 모델은 평소처럼 답합니다.\n\n",Muted,true);
+        } catch (Exception ex) { if (!closing) log.Write("[도구 설정 실패] "+ex.Message+"\n\n",Bad,true); }
+    }
+
+    // 월 예산을 조회하거나 변경한다. 잘못된 값은 저장하지 않는다.
+    async Task BudgetCommand(string value) {
+        double limit;
+        if (value.Length==0) await ShowCost(new { action="cost" });
+        else if (value.ToLowerInvariant()=="off") await ShowCost(new { action="budget", limit=(object)null });
+        else if (double.TryParse(value.TrimStart('$'),System.Globalization.NumberStyles.AllowDecimalPoint,System.Globalization.CultureInfo.InvariantCulture,out limit))
+            await ShowCost(new { action="budget", limit });
+        else log.Write("사용법: /budget 금액(달러)   ·   예: /budget 5   ·   해제: /budget off\n\n",Wait,true);
+    }
+
+    // 모델별 오늘·이번 달 사용량과 추정 비용, 예산 현황을 표시한다.
+    async Task ShowCost(object request) {
+        try {
+            var data=await Task.Run(()=>Call(request));
+            if (closing) return;
+            if (data.error!=null) throw new Exception(data.error);
+            var item=data.cost;
+            var text=new StringBuilder("외부 AI 사용량과 추정 비용\n");
+            text.Append("  오늘     "+ExternalConfirm.Money(item.today_cost)+"   ("+item.today_requests+"회)\n");
+            text.Append("  이번 달  "+ExternalConfirm.Money(item.month_cost)+"   ("+item.month_requests+"회)\n");
+            text.Append("  전체     "+ExternalConfirm.Money(item.cost)+"   ("+item.requests+"회)\n");
+            foreach (var row in item.models)
+                text.Append("  · "+row.model+"   이번 달 "+row.month_requests+"회, 입력 "+row.month_input.ToString("N0")+" · 출력 "+row.month_output.ToString("N0")
+                    +"토큰, "+ExternalConfirm.Money(row.month_cost)+"   (오늘 "+row.today_requests+"회)\n");
+            if (item.unknown>0) text.Append("  비용을 알 수 없는 요청 "+item.unknown+"회는 위 금액에 없으며, 예산에는 최대 비용으로 잡습니다.\n");
+            if (item.rejected>0) text.Append("  서버가 답변 전에 거절한 요청 "+item.rejected+"회 (비용 0으로 계산)\n");
+            if (item.pending>0) text.Append("  진행 중인 요청 "+item.pending+"회\n");
+            text.Append(item.budget==null ? "  월 예산  없음   ·   설정: /budget 5\n"
+                : "  월 예산  $"+item.budget.Value.ToString("0.00")+"   ·   사용·예약 "+ExternalConfirm.Money(item.committed)+"   ·   남음 "+ExternalConfirm.Money(item.remaining.Value)+"\n");
+            text.Append(item.checked_on+"에 확인한 공개 요금 기준입니다. 무료 등급은 청구되지 않으며, 실제 금액은 제공자 화면에서 확인하세요.\n\n");
+            log.Write(text.ToString(),Muted,true);
+        } catch (Exception ex) { if (!closing) log.Write("[비용 조회 실패] "+ex.Message+"\n\n",Bad,true); }
+    }
+
+    // 번호, 크기, 현재 선택과 제외 사유를 대화 화면용 글로 만든다.
+    static string ModelList(Reply data) {
+        var text=new StringBuilder("사용할 수 있는 모델\n");
+        int number=0;
+        foreach (var item in data.models) if (item.selectable)
+            text.Append("  "+(++number)+". "+item.name+"   "+(item.parameters ?? "—")+" · "
+                +(item.size==null ? "—" : (item.size.Value/1e9).ToString("0.0")+"GB")+(item.coder ? " · 코드용" : "")+(item.selected ? "   ← 사용 중" : "")+"\n");
+        if (number==0) text.Append("  없음. ollama pull 명령으로 대화 모델을 먼저 설치하세요.\n");
+        foreach (var item in data.models) if (!item.selectable) text.Append("  선택 불가  "+item.name+" ("+item.reason+")\n");
+        foreach (var item in data.externals) text.Append("  외부  "+item.model+"   (/model "+item.provider+" · 전송 전 확인)\n");
+        return text.Append("변경: /model 번호 또는 이름   ·   .env 기본값: /model reset\n\n").ToString();
+    }
+
+    // 토큰 한도를 조회하거나 변경하고 바뀐 경우 새 크기로 모델을 다시 준비한다.
+    async Task ChangeLimit(object request, bool changing) {
+        if (busy || active!=null || closing) return;
+        busy=true;
+        SetControls();
+        status.Text="토큰 한도 확인 중…";
+        bool done=false;
+        try {
+            var data=await Task.Run(()=>Call(request));
+            if (closing) return;
+            if (data.error!=null) throw new Exception(data.error);
+            var item=data.limits;
+            if (changing) log.Write("[한도 변경] 모델을 새 크기로 다시 준비합니다.\n",Good,true);
+            log.Write(item.model+"\n  전체 한도  "+item.context.ToString("N0")+"토큰"
+                +(item.max_context==null ? "" : "   (모델 최대 "+item.max_context.Value.ToString("N0")+")")
+                +"\n  답변 한도  "+item.output.ToString("N0")+"토큰   ·   입력 공간  "+(item.context-item.output).ToString("N0")+"토큰"
+                +"\n  토큰 보정  "+(item.measured ? "×"+item.scale.ToString("0.00")+" (실제 모델로 측정)" : "측정 전")
+                +(changing || item.gpu==null ? "" : "\n  GPU 배치   "+item.gpu+"%   (100%에 가까울수록 빠름)")
+                +"\n변경: /limit 전체 답변   ·   예: /limit 8192 1024   ·   기본값: /limit reset\n\n",Muted,true);
+            if (changing && item.context>16384) log.Write("[안내] 한도가 크면 메모리를 많이 써서 PC가 느려질 수 있습니다. 준비에 실패하면 /limit reset을 입력하세요.\n\n",Wait,true);
+            status.Text=model;
+            done=true;
+        } catch (Exception ex) {
+            if (closing) return;
+            log.Write("[한도 처리 실패] "+ex.Message+"\n\n",Bad,true);
+            status.Text="한도 처리 실패";
+        } finally {
+            busy=false;
+            if (!closing) { SetControls(); input.Focus(); }
+        }
+        if (done && changing) await Prepare();
+    }
+
+    // 한도 명령의 숫자를 해석하고 형식이 다르면 사용법을 표시한다.
+    async Task LimitCommand(string value) {
+        if (value.Length==0) { await ChangeLimit(new { action="limits" },false); return; }
+        if (value.ToLowerInvariant()=="reset") { await ChangeLimit(new { action="limits", reset=true },true); return; }
+        var parts=value.Replace(",","").Split(new[]{' ','\t'},StringSplitOptions.RemoveEmptyEntries);
+        int context=0, output=0;
+        if (parts.Length>2 || !int.TryParse(parts[0],out context) || (parts.Length==2 && !int.TryParse(parts[1],out output))) {
+            log.Write("사용법: /limit 전체 답변   ·   예: /limit 8192 1024\n\n",Wait,true);
+            return;
+        }
+        await ChangeLimit(parts.Length==1 ? (object)new { action="limits", context } : new { action="limits", context, output },true);
+    }
+
+    // 정해진 명령만 처리하고 나머지는 / 로 시작해도 질문으로 보낸다. 명령은 저장하지 않는다.
+    async Task Submit() {
+        if (busy || active!=null || closing) return;
+        string text=input.Text.Trim();
+        var parts=text.Split(new[]{' ','\t'},2,StringSplitOptions.RemoveEmptyEntries);
+        string name=parts.Length==0 || text.Contains("\n") ? "" : parts[0].ToLowerInvariant();
+        if (name!="/model" && name!="/models" && name!="/limit" && name!="/cost" && name!="/budget" && name!="/tools" && name!="/help") { await Run(true); return; }
+        string value=parts.Length>1 ? parts[1].Trim() : "";
+        input.Clear();
+        log.Write("> "+text+"\n",Muted,true);
+        if (name=="/help") log.Write("  /model              모델 목록 보기\n  /model 번호·이름    모델 변경\n"
+            +"  /model reset        .env 기본 모델로 되돌리기\n  /limit              토큰 한도 보기\n  /limit 8192 1024    전체·답변 한도 변경 (reset: 기본값)\n  /cost               외부 AI 사용량과 추정 비용 보기\n  /budget 5           외부 AI 월 예산을 5달러로 제한 (off: 해제)\n  /tools              모델이 쓰는 도구 보기 (on, off, off 이름)\n  대화 이력은 최근 100회까지 표시합니다.\n\n",Muted,true);
+        else if (name=="/cost") await ShowCost(new { action="cost" });
+        else if (name=="/budget") await BudgetCommand(value);
+        else if (name=="/tools") await ToolCommand(value);
+        else if (name=="/limit" && provider!="ollama") log.Write("/limit는 로컬 모델에서 사용할 수 있습니다.\n\n",Wait,true);
+        else if (name=="/limit") await LimitCommand(value);
+        else if (value.Length==0) await ChangeModel(new { action="models" },true);
+        else if (value.ToLowerInvariant()=="reset") await ChangeModel(new { action="models", reset=true },false);
+        else await ChangeModel(new { action="models", model=value },false);
+    }
+
+    // 답변 제목에 사용한 모델을 함께 표시한다.
+    static string Title(string name) { return String.IsNullOrEmpty(name) ? "RA-Free" : "RA-Free · "+name; }
 
     // 일반 대화는 프로젝트 ID 없이 전송한다.
     static object Key(int id) { return id==0 ? null : (object)id; }
@@ -451,7 +736,7 @@ class Chat : Form {
         var text=new StringBuilder("\n\n참고한 파일");
         if (sources==null) text.Append("   없음 (질문과 관련된 내용을 찾지 못했습니다)");
         else for (int i=0;i<sources.Length;i++) {
-            string method=sources[i].method=="hybrid" ? "혼합" : sources[i].method=="vector" ? "의미" : "키워드";
+            string method=sources[i].method=="hybrid" ? "혼합" : sources[i].method=="vector" ? "의미" : sources[i].method=="file" ? "직접 읽음" : "키워드";
             text.Append("\n  ["+(i+1)+"] "+sources[i].path+"   "+LinePrefix(sources[i].path)+sources[i].start+"~"+sources[i].end+"줄 · "+method);
             switch (sources[i].status) {
                 case "changed": text.Append(" · 원문 변경 (답변 당시 줄 번호)"); break;
@@ -470,9 +755,10 @@ class Chat : Form {
     }
 
     // 질문을 바로 표시하고 엔진이 보내는 답변 조각을 이어서 출력한다.
-    async Task Send(string room, string question) {
+    async Task Send(string room, string question, string approval) {
+        bool outside=provider!="ollama";
         Append("나",question+"\n\n");
-        Append("RA-Free","");
+        Append(Title(model),"");
         input.Clear();
         answer.Clear();
         phase="요청 전달 중…";
@@ -485,22 +771,39 @@ class Chat : Form {
         long shown=0;
         string failure=null;
         Source[] sources=null;
+        Packet hint=null;
         try {
-            await worker.Run(new { action="stream", session=room, prompt=question, project_id=Key(project) }, item=>{
+            await worker.Run(outside ? (object)new { action="external", provider, session=room, prompt=question, project_id=Key(project), approval }
+                : new { action="stream", session=room, prompt=question, project_id=Key(project) }, item=>{
                 if (closing) return;
                 switch (item.type) {
                     case "START": phase="대화 구성 중…"; break;
-                    case "CONTEXT_READY": sources=item.sources; phase="첫 응답 대기 중…"; break;
+                    case "CONTEXT_READY":
+                        sources=item.sources;
+                        phase=outside ? "외부 AI 응답 대기 중…" : "첫 응답 대기 중…";
+                        // CLI나 API에서 모델을 바꾼 경우 실제로 답하는 모델을 알린다.
+                        if (item.model!=null && item.model!=model) {
+                            SetModel(item.model,null);
+                            log.Write("[모델: "+model+"]\n",Muted,false);
+                        }
+                        break;
                     case "FIRST_TOKEN":
                         phase="답변 수신 중…";
                         first=item.elapsed_ms;
                         shown=watch.ElapsedMilliseconds;
-                        if (!preparing) { retry.Visible=false; SetReady("준비 완료",Good); }
+                        if (!outside && !preparing && !ready.Text.StartsWith("준비 완료")) { retry.Visible=false; SetReady("준비 완료",Good); }
                         break;
                     case "DELTA":
                         answer.Append(item.content);
                         log.Write(item.content,Ink,false);
                         break;
+                    case "TOOL":
+                        // 도구 결과는 답변과 구분되는 색으로 한 줄씩 보여준다.
+                        log.Write((answer.Length>0 && !answer.ToString().EndsWith("\n") ? "\n" : "")+"[도구] "+item.label+"  "+item.detail+"\n",item.status=="ok" ? Muted : Wait,false);
+                        if (item.sources!=null) sources=item.sources;
+                        phase="도구 결과로 답변 작성 중…";
+                        break;
+                    case "SUGGESTION": hint=item; break;
                     case "USAGE": usage=item; phase="저장 중…"; break;
                     default: last=item; break;
                 }
@@ -518,10 +821,19 @@ class Chat : Form {
         if (failure==null && last!=null && last.type=="COMPLETED") {
             if (last.finish_reason=="length")
                 log.Write("\n[출력 한도에 도달해 답변이 잘렸을 수 있습니다.]",Wait,false);
-            if (project!=0) ShowSources(sources);
+            if (project!=0 && outside) log.Write("\n\n프로젝트 파일은 외부 AI에 보내지 않았습니다.",Muted,false);
+            else if (project!=0) ShowSources(sources);
             log.Write("\n\n",Ink,false);
+            // 같은 추천은 창을 여는 동안 한 번만 보여준다.
+            if (hint!=null && suggested.Add(model+"|"+hint.model+"|"+hint.message))
+                log.Write("[모델 추천] "+hint.message+"\n바꾸려면 /model "+hint.model+"\n\n",Muted,false);
             if (!rooms.Items.Contains(room)) rooms.Items.Insert(0,room);
             usage=usage ?? new Packet();
+            if (outside) {
+                status.Text="저장 완료   ·   입력 "+Show(usage.input_tokens,"토큰")+"   ·   출력 "+Show(usage.output_tokens,"토큰")
+                    +"   ·   추정 비용 "+(usage.cost==null ? "—" : ExternalConfirm.Money(usage.cost.Value))+"   ·   첫 응답 "+Show(first,"ms")+"   ·   전체 "+total;
+                return;
+            }
             status.Text="저장 완료   ·   "+Show(usage.output_tokens,"토큰")+"   ·   "+Show(usage.tokens_per_second," tok/s")
                 +"   ·   로딩 "+Show(usage.load_ms,"ms")+"   ·   첫 응답 "+Show(first,"ms")
                 +" (화면 "+(shown/1000.0).ToString("0.0")+"초)   ·   전체 "+total;
@@ -533,7 +845,7 @@ class Chat : Form {
             status.Text="처리 실패   ·   "+total;
         } else {
             log.Write(gap+(worker.Forced ? "[응답이 없어 강제로 중단됨]" : "[사용자가 중단함]")
-                +" 이 답변은 다음 대화에 포함되지 않습니다.\n\n",Wait,false);
+                +" 이 답변은 다음 대화에 포함되지 않습니다."+(outside ? " 이미 보낸 내용은 취소되지 않으며 비용이 발생할 수 있습니다." : "")+"\n\n",Wait,false);
             status.Text="중단됨   ·   "+total;
         }
     }
@@ -598,7 +910,7 @@ class Chat : Form {
         try {
             if (current!=room || !sending) {
                 status.Text="불러오는 중…";
-                var data=await Task.Run(()=>Call(new { action="load", session=room, project_id=Key(project) }));
+                var data=await Task.Run(()=>Call(new { action="load", provider, session=room, project_id=Key(project) }));
                 if (closing) return;
                 if (data.error!=null) throw new Exception(data.error);
                 current=room;
@@ -609,12 +921,13 @@ class Chat : Form {
                 answer.Clear();
                 foreach (var row in data.rows) {
                     Append("나",row.prompt+"\n\n");
-                    Append("RA-Free",row.answer);
+                    Append(Title(row.model),row.answer);
                     if (row.sources!=null && row.sources.Length>0) ShowSources(row.sources);
                     log.Write("\n\n",Muted,false);
                 }
                 if (data.rows.Length>0) answer.Append(data.rows[data.rows.Length-1].answer);
-                status.Text=data.model;
+                if (data.model!=model) SetModel(data.model,null);
+                status.Text=model.Length==0 ? "모델 미설정 · /model로 선택하세요" : model;
             }
             loaded=true;
         } catch (Exception e) {
@@ -629,7 +942,10 @@ class Chat : Form {
                 input.Focus();
             }
         }
-        if (loaded && sending) await Send(room,question);
+        if (!loaded || !sending) return;
+        string approval=null;
+        if (provider!="ollama" && (approval=await Confirm(room,question))==null) return;
+        await Send(room,question,approval);
     }
 
     // 창 표시 설정은 대화 DB와 분리된 파일에 저장한다.
@@ -667,7 +983,7 @@ class Chat : Form {
         var layout=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=2,RowCount=6 };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,108));
-        foreach (int h in new[]{40,44,0,30,28,84})
+        foreach (int h in new[]{40,44,0,30,34,84})
             layout.RowStyles.Add(h==0 ? new RowStyle(SizeType.Percent,100) : new RowStyle(SizeType.Absolute,h));
         bar.Controls.AddRange(new Control[]{new Label {Text="RA-Free", ForeColor=Ink,
             AutoSize=true,Margin=new Padding(0,7,12,0)},rooms,open,fresh,copy,logs,ready,retry});
@@ -677,14 +993,16 @@ class Chat : Form {
             Margin=new Padding(0,7,8,0)},projects,folder,manage,vectors,indexed});
         layout.Controls.Add(files,0,1); layout.SetColumnSpan(files,2);
         layout.Controls.Add(log,0,2); layout.SetColumnSpan(log,2);
-        var hint=new Label { Text="Enter 전송   ·   Shift + Enter 줄바꿈   ·   최근 100회 표시",ForeColor=Muted,AutoSize=true,Margin=new Padding(0,3,0,0) };
+        var hint=new Label { Text="Enter 전송 · Shift+Enter 줄바꿈 · /help 명령",ForeColor=Muted,AutoSize=true,Margin=new Padding(0,5,0,0) };
         status.Margin=new Padding(0,7,0,0);
         layout.Controls.Add(status,0,3); layout.SetColumnSpan(status,2);
-        var foot=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=4,RowCount=1,Margin=new Padding(0) };
-        foreach (int w in new[]{100,0,0,0}) foot.ColumnStyles.Add(w>0 ? new ColumnStyle(SizeType.Percent,w) : new ColumnStyle(SizeType.AutoSize));
-        foot.Controls.Add(hint,0,0);
-        foot.Controls.Add(new Label { Text="불투명도",ForeColor=Muted,AutoSize=true,Margin=new Padding(0,3,0,0) },1,0);
-        foot.Controls.Add(opacity,2,0); foot.Controls.Add(percent,3,0);
+        var foot=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=6,RowCount=1,Margin=new Padding(0) };
+        foreach (int w in new[]{0,0,100,0,0,0}) foot.ColumnStyles.Add(w>0 ? new ColumnStyle(SizeType.Percent,w) : new ColumnStyle(SizeType.AutoSize));
+        foot.Controls.Add(new Label { Text="모델",ForeColor=Muted,AutoSize=true,Margin=new Padding(0,5,4,0) },0,0);
+        foot.Controls.Add(models,1,0);
+        foot.Controls.Add(hint,2,0);
+        foot.Controls.Add(new Label { Text="불투명도",ForeColor=Muted,AutoSize=true,Margin=new Padding(0,5,0,0) },3,0);
+        foot.Controls.Add(opacity,4,0); foot.Controls.Add(percent,5,0);
         layout.Controls.Add(foot,0,4); layout.SetColumnSpan(foot,2);
         input.BackColor=Surface; input.ForeColor=Ink;
         opacity.Value=LoadOpacity();
@@ -697,7 +1015,11 @@ class Chat : Form {
             b.ForeColor=b==send ? Color.White : Ink; b.BackColor=b==send ? Accent : Soft;
         }
         ShowProjects(new Project[0]);
-        Shown+=async (s,e)=>{await Run(false);await LoadProjects();await Prepare();};
+        Shown+=async (s,e)=>{await Run(false);await LoadProjects();await Prepare();await LoadModels();};
+        models.SelectionChangeCommitted+=async (s,e)=>{
+            var name=(string)models.SelectedItem;
+            if (name!=null && name!=(provider=="ollama" ? model : model+Outside)) await ChangeModel(new { action="models", model=name },false);
+        };
         projects.SelectionChangeCommitted+=async (s,e)=>await SelectProject(((Project)projects.SelectedItem).id,null);
         manage.Click+=async (s,e)=>{
             if (busy || active!=null || project==0) return;
@@ -719,8 +1041,8 @@ class Chat : Form {
         open.Click+=async (s,e)=>await Run(false);
         fresh.Click+=(s,e)=>{rooms.Text="대화 "+DateTime.Now.ToString("yyMMdd HHmmssfff");log.Clear();answer.Clear();current="";status.Text="";input.Focus();};
         rooms.SelectionChangeCommitted+=async (s,e)=>await Run(false);
-        send.Click+=async (s,e)=>{if(active!=null)await Stop();else await Run(true);};
-        input.KeyDown+=async (s,e)=>{if(e.KeyCode==Keys.Enter && !e.Shift){e.SuppressKeyPress=true;await Run(true);}};
+        send.Click+=async (s,e)=>{if(active!=null)await Stop();else await Submit();};
+        input.KeyDown+=async (s,e)=>{if(e.KeyCode==Keys.Enter && !e.Shift){e.SuppressKeyPress=true;await Submit();}};
     }
 
     // 진단 모드에서는 창 구성과 DB 조회만 검증한다.
@@ -730,7 +1052,7 @@ class Chat : Form {
         Application.SetCompatibleTextRenderingDefault(false);
         if (args.Length==1 && args[0]=="--check") {
             try {
-                using (var form=new Chat()) using (var manager=new ProjectManager(1,"check","default")) {
+                using (new ExternalConfirm(new Estimate { model="check", content="" })) using (var form=new Chat()) using (var manager=new ProjectManager(1,"check","default")) {
                     var data=Call(new { action="load", session="default" });
                     return data.error==null && data.rows!=null && form.Controls.Count>0 && manager.CheckView() ? 0 : 1;
                 }

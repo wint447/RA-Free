@@ -38,6 +38,8 @@ def frames(response):
         message = data.get("message", {})
         if not isinstance(message, dict) or type(data.get("done")) is not bool:
             raise ValueError
+        if message.get("tool_calls"):
+            yield "TOOL_CALLS", {"calls": message["tool_calls"]}
         content = message.get("content", "")
         if not isinstance(content, str):
             raise ValueError
@@ -69,9 +71,11 @@ def metrics(data):
                 finish_reason=reason if reason in ("stop", "length") else "unknown")
 
 
-# 취소와 소비자 종료 시 응답 본문과 연결을 모두 닫는다.
-def stream(model, context, cancel):
-    body = dict(model=model, messages=context.messages, stream=True, **options(context.budget))
+# 취소와 소비자 종료 시 응답 본문과 연결을 모두 닫는다. 도구 결과를 더한 대화는 messages로 받는다.
+def stream(model, context, cancel, messages=None, tools=None):
+    body = dict(model=model, messages=messages or context.messages, stream=True, **options(context.budget))
+    if tools:
+        body["tools"] = tools
     conn = HTTPConnection("127.0.0.1", 11434, timeout=5)
     try:
         cancel.check()

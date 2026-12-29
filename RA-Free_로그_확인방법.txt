@@ -50,11 +50,13 @@ RA-Free.exe를 더블클릭하면 자동으로 기록이 시작됩니다.
   event         처리 단계와 결과
   code          오류 분류
   duration_ms   해당 단계의 경과 시간. 1,000ms = 1초
-  provider      AI 제공자. 현재 실행 파일은 ollama 사용
+  provider      AI 제공자. 로컬은 ollama, 외부 AI는 gemini 등
   exception     예외 종류
   cause         원인이 된 예외 종류
   location      오류가 발생한 소스 파일명과 줄 번호
   status        모델 서버 또는 API의 HTTP 응답 코드
+  reason        AI 서버가 보낸 오류 사유. 예: UNAVAILABLE(과부하)
+  detail        오류 원인 설명
   pid           실행 프로세스 번호
 
 이벤트에 따라 일부 항목은 생략됩니다.
@@ -85,7 +87,8 @@ RA-Free.exe를 더블클릭하면 자동으로 기록이 시작됩니다.
   OLLAMA_START       시작 메뉴에서 Ollama를 실행하고 다시 시도
   MODEL_CONNECTION   Ollama 실행 여부와 로컬 11434 포트 확인
   MODEL_TIMEOUT      모델 로딩과 GPU·메모리 사용량 확인 후 짧은 질문으로 재시도
-  MODEL_NOT_FOUND    설치된 모델과 .env의 OLLAMA_MODEL 이름 확인
+  MODEL_BUSY         외부 AI 서버에 요청이 몰림. 잠시 후 다시 전송
+  MODEL_NOT_FOUND    채팅 창에서 /model로 설치 여부와 현재 모델 확인
                      현재 기본값은 qwen3:4b-instruct
   MODEL_RESPONSE     모델 응답 형식 또는 빈 답변 확인
   MODEL_HTTP         status 숫자로 모델 서버 오류 확인
@@ -98,8 +101,15 @@ RA-Free.exe를 더블클릭하면 자동으로 기록이 시작됩니다.
   INTERNAL           exception, cause, location과 직전 처리 단계 확인
 
 외부 API 또는 별도 서버를 사용할 때 추가로 볼 수 있는 코드
+  MODEL_BUSY(503)는 외부 AI 서버의 과부하이며 키 오류가 아닙니다.
+  MODEL_INTERRUPTED  답변이 끝나기 전에 외부 AI 연결이 종료됨
+  APPROVAL           확인이 없거나 만료 또는 내용 변경으로 보내지 않음
+  HTTP_428           외부 전송 확인 필요. /api/chat/preview를 먼저 호출
   MODEL_AUTH         인증 키와 권한 확인
-  MODEL_RATE_LIMIT   요청 한도 및 재시도 가능 시각 확인
+  MODEL_RATE_LIMIT   짧은 시간에 요청이 많음. 잠시 후 재시도
+  MODEL_QUOTA        하루 또는 무료 사용 한도 소진. 키 오류 아님
+  TOOL_INVALID 등    모델의 도구 요청을 거절함. 답변은 계속됨
+  BUDGET             /budget으로 설정한 월 예산 초과로 보내지 않음
   HTTP_숫자          FastAPI 요청 결과. 422 입력 형식, 413 입력 한도 등
   SERVER_START       서버 기동 실패. 포트 사용 여부 등 확인
 
@@ -158,7 +168,7 @@ Windows 채팅 창, CLI의 --stream, POST /api/chat/stream이 모두 실시간 �
 
   화면 상태            의미와 대처
   준비 중/모델 로딩 중  창은 사용할 수 있으며 첫 답변이 늦을 수 있음
-  준비 실패            Ollama 실행과 OLLAMA_MODEL 확인 후 '다시 준비'
+  준비 실패            Ollama 실행과 현재 모델(/model) 확인 후 '다시 준비'
   중단됨               사용자 중지. 오류가 아니며 error 파일에 남지 않음
   강제로 중단됨        10초 안에 중지되지 않아 해당 Python만 종료함
 

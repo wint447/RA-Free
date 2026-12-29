@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from math import ceil
 import re
 
 # 공백 하나는 다음 단어의 토큰에 포함되고, 줄바꿈과 들여쓰기는 별도 토큰으로 센다.
@@ -25,16 +26,21 @@ def count_tokens(text):
     return total
 
 
+# 외부 모델은 생각 토큰도 출력에 포함하므로 답변이 잘리지 않게 여유를 두되 비용 상한을 정한다.
+EXTERNAL_LIMITS = 16384, 4096
+
+
 # 모델별 출력 공간과 대화 템플릿 여유를 먼저 확보한다.
 @dataclass(frozen=True)
 class Budget:
     context: int = 4096
     output: int = 1024
     local: bool = False
+    scale: float = 1.0
 
-    # 토크나이저를 측정하지 않은 외부 모델은 기존처럼 바이트 수로 넉넉하게 계산한다.
+    # 로컬 모델은 실제 토큰 수로 구한 보정값을 곱하고, 토크나이저를 측정하지 않은 외부 모델은 기존처럼 바이트 수로 넉넉하게 계산한다.
     def count(self, text):
-        return count_tokens(text) if self.local else len(text.encode("utf8"))
+        return ceil(count_tokens(text) * self.scale) if self.local else len(text.encode("utf8"))
 
     # 메시지별 구분자와 템플릿 여유를 더해 전체 입력량을 추정한다.
     def estimate(self, messages):

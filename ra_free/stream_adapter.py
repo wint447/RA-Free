@@ -59,14 +59,14 @@ class StreamHub:
         return "late"
 
     # 전용 스레드에서 생성기를 실행하고 이벤트를 전달할 응답을 만든다.
-    def open(self, rid, body, release):
+    def open(self, rid, body, release, check=None):
         token = Cancellation()
         # 출력 토큰 한도가 있으므로 제한 없는 큐로 생산자의 영구 대기를 막는다.
         queue = asyncio.Queue()
         with self.lock:
             self.tokens[rid] = token
         worker = Thread(target=self.produce, name="stream-" + rid, daemon=True,
-                        args=(rid, body, token, asyncio.get_running_loop(), queue, release))
+                        args=(rid, body, token, asyncio.get_running_loop(), queue, release, check))
         try:
             worker.start()
         except RuntimeError:
@@ -81,7 +81,7 @@ class StreamHub:
         release()
 
     # 생성기를 소유하며 종료 이벤트는 세션 점유를 해제한 뒤에 전달한다.
-    def produce(self, rid, body, token, loop, queue, release):
+    def produce(self, rid, body, token, loop, queue, release, check=None):
         # 서버가 먼저 종료된 경우 남은 생성을 취소한다.
         def push(item):
             try:
@@ -94,7 +94,7 @@ class StreamHub:
             try:
                 with closing(stream_chat(body.provider, body.session, body.prompt, self.db,
                                          project_id=body.project_id, task=body.task,
-                                         cancel=token)) as events:
+                                         cancel=token, check=check)) as events:
                     for item in events:
                         if item["type"] in TERMINAL:
                             last = item

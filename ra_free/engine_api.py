@@ -6,16 +6,30 @@ from sqlalchemy.orm import Session
 from .database import repository, db_engine
 from .database.models import (
     AIModel, Provider, ModelSettings, SystemPrompt, Project, Conversation,
-    ContextLog, Usage, GenerationRun,
+    ContextLog, Usage, GenerationRun, ToolCall,
 )
+from .model_limits import change
 from .ollama_config import preload
+from .pricing import set_budget, summary
 from .diagnostics import ProviderError
+from .tools.builtin import TOOLS
 
 
 # 모델별 입력과 출력의 합계 한도를 검증한다.
 class Limits(BaseModel, extra="forbid"):
     context_tokens: int = Field(ge=512, le=262144)
     output_tokens: PositiveInt
+
+
+# 도구 전체 또는 하나의 사용 여부를 검증한다.
+class ToolSwitch(BaseModel, extra="forbid"):
+    enabled: bool
+    name: str | None = Field(default=None, max_length=64)
+
+
+# 외부 AI 월 예산을 달러로 받으며 null은 해제한다.
+class MonthlyBudget(BaseModel, extra="forbid"):
+    limit: float | None
 
 
 # 빈 문자열은 해당 로컬 지침을 해제한다.
@@ -39,19 +53,20 @@ def router(path):
     def limits():
         with store() as db:
             stmt = (select(AIModel.id, Provider.code, AIModel.name, ModelSettings.context_tokens,
-                           ModelSettings.output_tokens).join_from(AIModel, Provider)
+                           ModelSettings.output_tokens, ModelSettings.max_context,
+                           ModelSettings.token_scale).join_from(AIModel, Provider)
                     .join(ModelSettings, ModelSettings.model_id == AIModel.id))
             return [dict(row) for row in db.execute(stmt).mappings()]
 
     # 입력 공간을 남길 수 있는 모델 예산만 저장한다.
     @routes.put("/limits/{model_id}")
     def set_limits(model_id: int, body: Limits):
-        if body.context_tokens < body.output_tokens + 256:
-            raise HTTPException(422, "최소 256토큰의 입력 공간이 필요합니다.")
-        with store() as db, db.begin():
-            if not db.get(AIModel, model_id):
-                raise HTTPException(404, "등록되지 않은 모델입니다.")
-            db.merge(ModelSettings(model_id=model_id, **body.model_dump()))
+        try:
+            change(path, model_id, body.context_tokens, body.output_tokens)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         return body
 
     # 등록된 로컬 지침을 범위별로 조회한다.
@@ -111,6 +126,41 @@ def router(path):
                 stmt = stmt.where(GenerationRun.mode == mode)
             stmt = stmt.order_by(GenerationRun.created_at.desc(), text("rowid DESC")).limit(limit)
             return [dict(row) for row in db.execute(stmt).mappings()]
+
+    # 외부 AI의 모델별·날짜별 사용량과 추정 비용, 예산 현황을 반환한다.
+    @routes.get("/costs")
+    def costs():
+        return summary(path)
+
+    # 등록된 도구와 권한, 사용 여부를 반환한다.
+    @routes.get("/tools")
+    def tools():
+        return TOOLS.overview(path)
+
+    # 도구의 사용 여부만 바꾼다. 권한은 코드에서만 정한다.
+    @routes.put("/tools")
+    def switch_tool(body: ToolSwitch):
+        try:
+            TOOLS.switch(path, body.enabled, body.name)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return TOOLS.overview(path)
+
+    # 도구 요청의 권한 판정과 결과를 최신순으로 반환하며 대화 내용일 수 있는 인자는 제외한다.
+    @routes.get("/tool-calls")
+    def tool_calls(limit: int = Query(20, ge=1, le=200)):
+        with store() as db:
+            columns = [c for c in ToolCall.__table__.columns if c.name != "arguments"]
+            return [dict(row) for row in db.execute(select(*columns).order_by(ToolCall.id.desc()).limit(limit)).mappings()]
+
+    # 외부 AI 월 예산을 저장하거나 해제하고 현황을 반환한다.
+    @routes.put("/budget")
+    def change_budget(body: MonthlyBudget):
+        try:
+            set_budget(path, body.limit)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return summary(path)
 
     # 중단한 답변은 명시적으로 요청한 경우에만 반환한다.
     @routes.get("/runs/{request_id}/partial")

@@ -23,6 +23,13 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"))
         self.send = self.enterContext(patch("ra_free.engine.complete", return_value="답변"))
 
+    # 외부 제공자는 미리보기에서 받은 승인을 붙여 질문을 보낸다.
+    async def ask(self, body):
+        if body["provider"] != "ollama":
+            item = (await self.client.post("/api/chat/preview", json=body)).json()
+            body = dict(body, approval=item["approval"])
+        return await self.client.post("/api/chat", json=body)
+
     # 성능 목록에 대화 내용이나 대화방 이름이 노출되지 않는지 확인한다.
     async def test_runs(self):
         body = dict(provider="ollama", prompt="private-input", session="private-title")
@@ -70,8 +77,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.put(url, json=rule)).status_code, 200)
         self.assertIn(rule, (await self.client.get(url)).json())
         for name in ["ollama", "openai"]:
-            r = await self.client.post("/api/chat", json=dict(provider=name, project_id=pid,
-                                                             prompt="hi", task="once"))
+            r = await self.ask(dict(provider=name, project_id=pid, prompt="hi", task="once"))
             self.assertEqual(r.status_code, 200)
             sent = self.send.call_args.args[1]
             self.assertEqual("local-secret" in str(sent), name == "ollama")
@@ -111,7 +117,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len((await self.client.get(url, params=dict(scope="user", q="비공개"))).json()), 1)
         os.environ["OPENAI_MODEL"] = "mock"
         for provider in ["ollama", "openai"]:
-            await self.client.post("/api/chat", json=dict(provider=provider, prompt="hello"))
+            await self.ask(dict(provider=provider, prompt="hello"))
             self.assertEqual("비공개" in str(self.send.call_args.args[1]), provider=="ollama")
         self.assertEqual((await self.client.delete(item)).status_code, 204)
         self.assertEqual((await self.client.delete(item)).status_code, 404)
@@ -167,7 +173,12 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         history = await self.client.get("/api/history", params=dict(scope, model="demo"))
         self.assertEqual(history.json()[0]["prompt"], "첫 질문")
         other = await self.client.get("/api/history", params=dict(scope, model="other"))
-        self.assertEqual(other.json(), [])
+        self.assertEqual(other.json(), history.json())
+        self.assertEqual(history.json()[0]["model"], "demo")
+        remote = dict(provider="openai", session="한글")
+        self.assertEqual((await self.client.get("/api/history", params=remote)).status_code, 422)
+        rows = await self.client.get("/api/history", params=dict(remote, model="demo"))
+        self.assertEqual(rows.json(), [])
 
     # 잘못된 요청과 모델 오류의 응답 및 저장 여부를 확인한다.
     async def test_errors(self):

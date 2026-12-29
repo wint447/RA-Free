@@ -99,6 +99,13 @@ OLLAMA_MODEL=qwen3:4b-instruct
 |---|---|
 | <kbd>Enter</kbd> | 질문 보내기 |
 | <kbd>Shift</kbd> + <kbd>Enter</kbd> | 줄바꿈 |
+| `/model` | 설치된 모델 목록 보기. `/model 번호` 또는 `/model 이름`으로 변경, `/model reset`으로 기본값 사용 |
+| `/limit` | 현재 모델의 토큰 한도 보기. `/limit 8192 1024`로 전체·답변 한도 변경, `/limit reset`으로 기본값 사용 |
+| `/model gemini` | `.env`에 설정한 외부 AI 사용. 질문마다 전송 내용과 예상 비용을 확인 |
+| `/cost` | 외부 AI의 오늘·이번 달·모델별 사용량과 추정 비용 보기 |
+| `/budget 5` | 외부 AI 월 예산을 5달러로 제한. `/budget off`로 해제 |
+| `/tools` | 로컬 모델이 쓰는 계산·날짜·파일 읽기 도구 보기. `/tools off`로 끄고 `/tools on`으로 켬 |
+| `/help` | 명령 목록 보기 |
 | **중지** | 생성 중인 답변 중단. 중단한 답변은 다음 대화에 포함되지 않음 |
 | **일반 대화** 선택 | 파일을 참고하지 않는 대화 |
 
@@ -111,6 +118,10 @@ OLLAMA_MODEL=qwen3:4b-instruct
 # 프로젝트 등록 후 파일을 근거로 질문 (등록 시 출력된 project_id 사용)
 .\.venv\Scripts\python.exe main.py --index "C:\project\demo"
 .\.venv\Scripts\python.exe main.py --stream --project-id 1 "로그인 처리는 어디에 있어?"
+
+# 설치된 모델 확인과 변경
+.\.venv\Scripts\python.exe main.py --models
+.\.venv\Scripts\python.exe main.py --use-model qwen3:4b-instruct
 
 # API 서버 → http://127.0.0.1:8000/docs
 .\.venv\Scripts\python.exe main.py --serve
@@ -143,11 +154,11 @@ OLLAMA_MODEL=qwen3:4b-instruct
 | 이름 | 설명 | 예시 |
 |---|---|---|
 | `RA_PROVIDER` | CLI의 기본 제공자 | `ollama` |
-| `OLLAMA_MODEL` | 로컬 모델 이름 | `qwen3:4b-instruct` |
+| `OLLAMA_MODEL` | 기본 로컬 모델. 채팅 창이나 `--use-model`에서 저장한 선택이 있으면 그 모델을 먼저 사용 | `qwen3:4b-instruct` |
 | `RA_KEEP_ALIVE` | 모델을 메모리에 유지할 시간. `0`은 즉시 해제 | `10m` |
 | `OPENAI_*` · `ANTHROPIC_*` · `GEMINI_*` | 외부 AI를 직접 선택할 때만 필요 | 비워 둠 |
 
-로컬 모델이 실패해도 외부 AI로 자동 전환하지 않습니다. 외부 AI를 직접 선택하면 질문과 최근 대화가 해당 서비스로 전송되고 비용이 발생할 수 있습니다.
+로컬 모델이 실패해도 외부 AI로 자동 전환하지 않습니다. 외부 AI를 직접 선택하면 질문과 최근 외부 대화가 해당 서비스로 전송되고 비용이 발생할 수 있습니다. 채팅 창, 명령줄, HTTP API 모두 전송 내용을 확인한 뒤에만 보냅니다.
 
 </details>
 

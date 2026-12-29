@@ -16,6 +16,7 @@ class FakeOllama(ThreadingHTTPServer):
         self.waiting = Event()
         self.release = Event()
         self.bodies = []
+        self.models = []
         Thread(target=self.serve_forever, args=(0.05,), daemon=True).start()
 
     # 대기 중인 응답을 풀고 포트를 닫는다.
@@ -42,6 +43,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(value)
         self.wfile.flush()
 
+    # 테스트가 지정한 설치 모델 목록을 반환한다.
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(dict(models=self.server.models)).encode())
+
     # 질문의 마지막 단어로 응답 방식을 선택한다.
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -53,6 +60,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(404 if mode == "missing" else 200)
         self.end_headers()
         if mode == "missing":
+            return
+        if mode == "tool":
+            # 도구를 요청하고 결과를 받은 다음 요청에서 본문을 보낸다.
+            call = dict(function=dict(name="calculate", arguments=dict(expression="6*7")))
+            self.line(json.dumps(dict(message=dict(content="", tool_calls=[call]), done=False)).encode() + b"\n")
+            self.line(json.dumps(dict(done=True, done_reason="stop", prompt_eval_count=5, eval_count=1,
+                                      eval_duration=10**6)).encode() + b"\n")
             return
         for char in TEXT:
             self.line(char)

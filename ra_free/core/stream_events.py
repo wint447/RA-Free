@@ -3,9 +3,10 @@ from typing import Literal, TypedDict
 
 # CLI와 이후 화면에서 공유하는 JSON 호환 스트리밍 이벤트.
 class StreamEvent(TypedDict, total=False):
-    type: Literal["START", "CONTEXT_READY", "MODEL_LOADING", "FIRST_TOKEN",
+    type: Literal["START", "CONTEXT_READY", "MODEL_LOADING", "FIRST_TOKEN", "TOOL",
                   "DELTA", "USAGE", "COMPLETED", "CANCELLED", "ERROR"]
     request_id: str
+    model: str
     content: str
     elapsed_ms: int
     duration_ms: int
@@ -17,5 +18,10 @@ class StreamEvent(TypedDict, total=False):
     load_ms: int | None
     tokens_per_second: float | None
     finish_reason: str
+    cost: float | None
     sources: list[dict]
     code: str
+    name: str
+    label: str
+    status: str
+    detail: str

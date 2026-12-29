@@ -2,6 +2,7 @@
 from hashlib import sha256
 
 from ..database import db_engine
+from ..database.repositories.memories import room_id
 from . import documents
 from .index import project_root
 from .scanner import decode, scan, safe_path
@@ -35,11 +36,8 @@ def preview(db, project, session, model, question, position):
         row = conn.exec_driver_sql("""
             SELECT a.path,a.start_line,a.end_line,a.sha256
             FROM answer_sources a JOIN messages m ON m.id=a.message_id
-            JOIN sessions s ON s.id=m.session_id JOIN models mo ON mo.id=s.model_id
-            JOIN providers p ON p.id=mo.provider_id
-            WHERE s.project_id=? AND s.title=? AND mo.name=? AND p.code='ollama'
-              AND m.reply_to=? AND a.position=?""",
-            (project, session, model, question, position)).first()
+            WHERE m.session_id=? AND m.reply_to=? AND a.position=?""",
+            (room_id(conn, ("ollama", model, session), project), question, position)).first()
     if row is None:
         raise ValueError("현재 대화에서 해당 출처를 찾을 수 없습니다.")
     if not root.is_dir() or not safe_path(root, root):

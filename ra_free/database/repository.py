@@ -33,11 +33,11 @@ def sessions(path, limit, offset, *, project_id=None):
 # 대화방, 질문, 답변, 사용량을 모두 저장하거나 함께 취소한다.
 def save(path, scope, prompt, answer, duration_ms, *, project_id=None, context=None, tokens=None, run=None):
     ensure_ready(path)
-    provider, model, title = scope
+    provider, model, _ = scope
     with Session(db_engine(path)) as db, db.begin():
         model_id = models.resolve(db, provider, model)
-        sid = conversations.touch(db, model_id, title, project_id)
-        reply = messages.add_pair(db, sid, prompt, answer)
+        sid = conversations.touch(db, scope, model_id, project_id)
+        reply = messages.add_pair(db, sid, prompt, answer, model_id)
         tokens = tokens or {}
         usage.record(db, reply, duration_ms, tokens.get("input_tokens"), tokens.get("output_tokens"))
         if run:
@@ -46,7 +46,11 @@ def save(path, scope, prompt, answer, duration_ms, *, project_id=None, context=N
         if context:
             db.flush()
             if db.get(ModelSettings, model_id) is None:
-                db.add(ModelSettings(model_id=model_id))
+                db.add(ModelSettings(model_id=model_id, context_tokens=context.budget.context,
+                                     output_tokens=context.budget.output))
+                db.flush()
+            if provider == "ollama":
+                models.raise_scale(db, model_id, context.stats["estimated_input"], tokens.get("input_tokens"))
             db.add(ContextLog(message_id=reply.id, **context.stats))
             messages.save_sources(db, reply.id, context.evidence)
             if context.summary:

@@ -79,6 +79,7 @@ class Message(Created, Base):
     role: Mapped[str]
     content: Mapped[str]
     reply_to: Mapped[int | None] = mapped_column(unique=True)
+    model_id: Mapped[int | None] = mapped_column(ForeignKey("models.id"))
     session: Mapped[Conversation] = relationship(back_populates="messages")
     # id는 전체 메시지에서 고유하다. 이 관계는 reply_to만 갱신한다.
     question: Mapped[Message | None] = relationship(
@@ -146,6 +147,9 @@ class ModelSettings(Base):
     model_id: Mapped[int] = mapped_column(ForeignKey("models.id"), primary_key=True)
     context_tokens: Mapped[int] = mapped_column(server_default="4096")
     output_tokens: Mapped[int] = mapped_column(server_default="1024")
+    max_context: Mapped[int | None]
+    token_scale: Mapped[float] = mapped_column(server_default="1.0")
+    digest: Mapped[str | None]
 
 
 # 같은 대화방에서 마지막으로 압축한 질문과 요약을 보관한다.
@@ -219,6 +223,23 @@ class GenerationRun(Created, Base):
     output_tokens: Mapped[int | None]
     prompt_tokens_per_second: Mapped[float | None]
     tokens_per_second: Mapped[float | None]
+    reserved_cost: Mapped[float | None]
+
+
+# 모델이 요청한 도구의 권한 판정과 실행 결과를 남긴다.
+class ToolCall(Created, Base):
+    __tablename__ = "tool_calls"
+    __table_args__ = (UniqueConstraint("request_id", "sequence"),
+                      CheckConstraint("status IN ('RUNNING','COMPLETED','FAILED','DENIED','CANCELLED')"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[str] = mapped_column(ForeignKey("generation_runs.request_id", ondelete="CASCADE"))
+    sequence: Mapped[int]
+    name: Mapped[str]
+    access: Mapped[str | None]
+    status: Mapped[str]
+    error_code: Mapped[str | None]
+    arguments: Mapped[str]
+    duration_ms: Mapped[int | None]
 
 
 # 조각당 한 모델의 벡터만 보관하고 원문 삭제 시 함께 제거한다.
@@ -239,7 +260,7 @@ class AnswerSource(Base):
     __tablename__ = "answer_sources"
     __table_args__ = (CheckConstraint("position > 0"), CheckConstraint("start_line > 0"),
                       CheckConstraint("end_line >= start_line"),
-                      CheckConstraint("method IN ('keyword','vector','hybrid')"))
+                      CheckConstraint("method IN ('keyword','vector','hybrid','file')"))
     message_id: Mapped[int] = mapped_column(ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True)
     position: Mapped[int] = mapped_column(primary_key=True)
     path: Mapped[str]

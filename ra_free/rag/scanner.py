@@ -66,6 +66,12 @@ CREDENTIAL = re.compile(
 )
 
 
+# 색인과 파일 도구가 같은 기준으로 인증 정보가 든 설정 파일을 막는다.
+def blocked(path, text):
+    return (Path(path).suffix.lower() in {".json", ".ini", ".cfg", ".toml", ".yaml", ".yml", ".xml", ".txt"}
+            and CREDENTIAL.search(text) is not None)
+
+
 # 링크를 따라가지 않고 허용된 소스와 문서만 찾으며 한도 초과 여부를 함께 반환한다.
 def byte_limit(path):
     return MAX_FILE if Path(path).suffix.lower() in FORMATS else MAX_BYTES

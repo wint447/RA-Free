@@ -24,6 +24,7 @@ diagnostics.LOG_DIR = root / "logs"
 bridge.load_env = lambda: None
 bridge.ensure_ollama = lambda cancel=None: None
 bridge.preload = lambda db: {"model": "demo"}
+bridge.registry.suggest = lambda db, prompt: None
 StreamSocket.connect = lambda sock, address: socket.socket.connect(sock, ("127.0.0.1", port))
 protocol, sys.stdout = sys.stdout.buffer, sys.stderr
 bridge.serve_stream(0, protocol, root / "test.db")

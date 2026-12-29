@@ -80,7 +80,7 @@ class Tests(unittest.TestCase):
             complete("ollama", [])
         remote.assert_not_called()
 
-    # 제공자, 모델, 세션별로 대화 기록이 분리되는지 확인한다.
+    # 로컬 모델끼리는 대화를 잇고 제공자, 외부 모델, 세션별로는 분리하는지 확인한다.
     @patch("ra_free.engine.complete", return_value="ok")
     def test_memory(self, send):
         with TemporaryDirectory() as folder:
@@ -93,4 +93,7 @@ class Tests(unittest.TestCase):
                 self.assertEqual(len(send.call_args.args[1]), 2)
             os.environ["OLLAMA_MODEL"] = "other"
             chat("ollama", "a", "new", db)
+            self.assertEqual(len(send.call_args.args[1]), 6)
+            os.environ["OPENAI_MODEL"] = "other"
+            chat("openai", "a", "new", db)
             self.assertEqual(len(send.call_args.args[1]), 2)

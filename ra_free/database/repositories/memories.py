@@ -2,12 +2,15 @@ from sqlalchemy import select, or_
 from ..models import Memory, Conversation, AIModel, Provider, Project
 
 
-# 현재 제공자, 모델, 프로젝트, 제목이 모두 일치하는 대화방을 찾는다.
+# 로컬 대화방은 모델이 바뀌어도 이어서 쓰고 외부 제공자는 모델까지 일치해야 한다.
 def room_id(db, scope, project_id):
     provider, model, title = scope
-    return db.scalar(select(Conversation.id).join(Conversation.model).join(AIModel.provider)
-                     .where(Provider.code == provider, AIModel.name == model,
-                            Conversation.title == title, Conversation.project_id == project_id))
+    query = (select(Conversation.id).join(Conversation.model).join(AIModel.provider)
+             .where(Provider.code == provider, Conversation.title == title,
+                    Conversation.project_id == project_id))
+    if provider != "ollama":
+        query = query.where(AIModel.name == model)
+    return db.scalar(query.order_by(Conversation.id).limit(1))
 
 
 # 로컬 대화방에 적용 가능한 기억만 검색 대상으로 반환한다.
