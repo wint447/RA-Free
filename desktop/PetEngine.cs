@@ -8,7 +8,9 @@ using System.Web.Script.Serialization;
 // 말풍선에 필요한 대화, 단건 응답과 스트리밍 이벤트만 읽는다.
 public class PetSource { public string path; public int start, end; }
 public class PetTurn { public string prompt, answer; public PetSource[] sources; }
-public class PetReply { public string error; public PetTurn[] rows; public PetProject[] projects; }
+// 연결 진단 한 건의 상태와 안내
+public class PetCheck { public string name, state, detail; }
+public class PetReply { public string error, model; public string[] names; public PetCheck[] checks; public PetTurn[] rows; public PetProject[] projects; }
 
 // 선택할 수 있는 프로젝트. id가 0이면 파일을 보지 않는 일반 대화다.
 public class PetProject {

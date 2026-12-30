@@ -17,7 +17,7 @@ from ra_free.database import DB, repository
 from ra_free.core.cancellation import Cancellation, Cancelled
 from ra_free.engine import STREAMING, chat, stream_chat
 from ra_free.ollama_config import options, preload
-from ra_free import external, model_limits, pricing, model_registry as registry
+from ra_free import external, health, model_limits, pricing, model_registry as registry
 from ra_free.providers import local_model
 from ra_free.rag import index as rag, management
 from ra_free.tools.builtin import TOOLS
@@ -134,6 +134,8 @@ def handle(req, db=DB):
         return handle_project(req, db)
     if req["action"] == "models":
         return handle_model(req, db)
+    if req["action"] == "health":
+        return health.inspect(db)
     if req["action"] == "limits":
         return handle_limits(req, db)
     if req["action"] == "cost":
@@ -195,7 +197,7 @@ def dispatch():
         try:
             load_env()
             req = json.loads(sys.stdin.buffer.read())
-            name = "desktop." + (req["action"] if req["action"] in ("send", "projects", "index", "models", "limits", "cost", "budget", "tools", "check_preview", "review_edit", "apply_edit", "review_restore", "apply_restore", "recent_edits", "estimate") else "load")
+            name = "desktop." + (req["action"] if req["action"] in ("send", "health", "projects", "index", "models", "limits", "cost", "budget", "tools", "check_preview", "review_edit", "apply_edit", "review_restore", "apply_restore", "recent_edits", "estimate") else "load")
             event(name + ".start")
             result = handle(req)
             event(name + ".done")

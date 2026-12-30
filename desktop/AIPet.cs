@@ -26,10 +26,11 @@ sealed class AIPet : Window {
     readonly PetOptions options=new PetOptions(Root);
     readonly PetWalker walker;
     readonly DispatcherTimer watch=new DispatcherTimer { Interval=TimeSpan.FromSeconds(1.5) };
-    static readonly string[] Labels={"말풍선 열기/접기","말풍선 초기화","RA-Free 열기","캐릭터 바꾸기","동작 보기","산책","자리 고정","항상 위","전체 화면에서 숨기기","위치 초기화","숨기기","종료"};
+    static readonly string[] Labels={"말풍선 열기/접기","말풍선 초기화","RA-Free 열기","캐릭터 바꾸기","산책","자리 고정","위치 초기화","숨기기","설정","종료"};
     Point anchor;
     bool pressed, dragging, hidden, covered;
     Forms.NotifyIcon tray;
+    PetSettings settings;
 
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hwnd,int command);
@@ -69,6 +70,7 @@ sealed class AIPet : Window {
         bubble.Finished+=Notify;
         bubble.Changed+=mood=>{walker.Halt();actor.React(mood);};
         bubble.IsVisibleChanged+=(s,e)=>{if(bubble.IsVisible) {badge.Visibility=Visibility.Hidden;walker.Halt();}};
+        pet.LayoutTransform=new ScaleTransform(options.Size/100.0,options.Size/100.0);
         Restore();
         MouseEnter+=(s,e)=>walker.Halt();
         MouseLeftButtonDown+=(s,e)=>{walker.Halt();anchor=e.GetPosition(this);pressed=true;CaptureMouse();};
@@ -111,10 +113,38 @@ sealed class AIPet : Window {
         Closed+=(s,e)=>{watch.Stop();walker.Stop();actor.Stop();SystemEvents.DisplaySettingsChanged-=ScreensChanged;if(tray!=null)tray.Dispose();};
     }
 
+    // 크기 설정을 반영한 캐릭터의 너비와 높이
+    double Wide { get { return pet.Width*options.Size/100; } }
+    double High { get { return pet.Height*options.Size/100; } }
+
+    // 발 위치를 유지하면서 크기를 바꾸고 화면 안으로 맞춘다.
+    void Resize(int size) {
+        walker.Halt();
+        double center=Left+Wide/2, bottom=Top+High;
+        options.Resize(size);
+        pet.LayoutTransform=new ScaleTransform(size/100.0,size/100.0);
+        UpdateLayout();
+        Left=center-Wide/2;
+        Top=bottom-High;
+        Settle();
+        if(bubble.IsVisible) bubble.Place();
+    }
+
+    // 설정 창은 하나만 열고 이미 있으면 앞으로 가져온다.
+    void OpenSettings() {
+        if(settings==null) {
+            settings=new PetSettings(options,Apply,Resize,ActionFor,actor.HasSkin);
+            settings.Closed+=(s,e)=>settings=null;
+            settings.Show();
+        }
+        if(settings.WindowState==WindowState.Minimized) settings.WindowState=WindowState.Normal;
+        settings.Activate();
+    }
+
     // 기본 위치는 주 모니터 작업 영역의 오른쪽 아래다.
     void Home() {
-        Left=SystemParameters.WorkArea.Right-pet.Width-24;
-        Top=SystemParameters.WorkArea.Bottom-pet.Height-24;
+        Left=SystemParameters.WorkArea.Right-Wide-24;
+        Top=SystemParameters.WorkArea.Bottom-High-24;
     }
 
     // 접혀 있는 동안 끝난 답변을 캐릭터 위의 작은 표시로 알린다.
@@ -140,7 +170,7 @@ sealed class AIPet : Window {
     Forms.Screen Screen() {
         double scale=Scale();
         return Forms.Screen.FromRectangle(new System.Drawing.Rectangle((int)(Left*scale),(int)(Top*scale),
-            (int)(pet.Width*scale),(int)(pet.Height*scale)));
+            (int)(Wide*scale),(int)(High*scale)));
     }
 
     // 직접 숨겼거나 전체 화면에 가려야 하면 창을 숨기고 움직임도 멈춘다.
@@ -171,9 +201,9 @@ sealed class AIPet : Window {
         return name!=null ? options[name] : label=="숨기기" && hidden;
     }
 
-    // 메뉴 이름에 해당하는 설정 이름을 반환한다.
+    // 메뉴 이름에 해당하는 설정 이름을 반환한다. 나머지 설정은 설정 창에서 바꾼다.
     static string Option(string label) {
-        return label=="산책" ? "walk" : label=="자리 고정" ? "lock" : label=="항상 위" ? "top" : label=="전체 화면에서 숨기기" ? "fullscreen" : null;
+        return label=="산책" ? "walk" : label=="자리 고정" ? "lock" : null;
     }
 
     // 설정을 바꾸고 바로 적용한다. 산책은 쉬었다가 시작한다.
@@ -189,7 +219,7 @@ sealed class AIPet : Window {
     void Settle() {
         var screen=Screen();
         var area=Area(screen);
-        double width=Math.Max(1,area.Width-pet.Width), height=Math.Max(1,area.Height-pet.Height);
+        double width=Math.Max(1,area.Width-Wide), height=Math.Max(1,area.Height-High);
         double x=Math.Max(0,Math.Min(1,(Left-area.Left)/width)), y=Math.Max(0,Math.Min(1,(Top-area.Top)/height));
         Left=area.Left+x*width;
         Top=area.Top+y*height;
@@ -210,8 +240,8 @@ sealed class AIPet : Window {
                     && Double.TryParse(parts[2],NumberStyles.Float,CultureInfo.InvariantCulture,out y) && x>=0 && x<=1 && y>=0 && y<=1)
                     foreach(var screen in Forms.Screen.AllScreens) if(screen.DeviceName==parts[0]) {
                         var area=Area(screen);
-                        Left=area.Left+x*Math.Max(0,area.Width-pet.Width);
-                        Top=area.Top+y*Math.Max(0,area.Height-pet.Height);
+                        Left=area.Left+x*Math.Max(0,area.Width-Wide);
+                        Top=area.Top+y*Math.Max(0,area.Height-High);
                         walker.Anchor();
                         return;
                     }
@@ -230,6 +260,7 @@ sealed class AIPet : Window {
         else if(Option(label)!=null) Apply(Option(label));
         else if(label=="숨기기") { hidden=!hidden; covered=false; Present(); }
         else if(label=="위치 초기화") { Home(); Settle(); }
+        else if(label=="설정") OpenSettings();
         else if(label=="말풍선 초기화") bubble.Reset();
         else if(label=="RA-Free 열기") OpenChat();
         else if(label=="캐릭터 바꾸기") {
@@ -298,7 +329,7 @@ sealed class AIPet : Window {
         if(args.Length==1 && args[0]=="--check") {
             var body=window.pet.FindName("Body") as Canvas;
             bool custom=File.Exists(Path.Combine(Root,@"data\skins\AIPet.png"));
-            return body!=null && window.bubble.Ready && body.RenderTransform is TransformGroup && File.Exists(window.chat)
+            return body!=null && window.bubble.Ready && new PetSettings(window.options,x=>{},x=>{},x=>{},false).Content!=null && body.RenderTransform is TransformGroup && File.Exists(window.chat)
                 && (!custom || window.actor.HasSkin) ? 0 : 1;
         }
         bool first;

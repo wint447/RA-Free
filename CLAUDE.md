@@ -372,4 +372,11 @@ desktop/ProjectManager.cs와 Chat.cs를 desktop/build.ps1로 함께 빌드한다
 - FullScreen.Covers는 앞쪽 창의 크기와 종류만 1.5초마다 확인하고 제목이나 내용은 읽지 않는다. 숨길 때는 AIPet.Present가 산책과 애니메이션을 멈춘다.
 - 개인 스킨은 위치만 옮긴다. 발과 몸 방향은 내장 캐릭터에만 적용한다.
 
+## 37. 20-7 설정 창과 연결 진단 1차 (DB 변경 없음)
+
+- 브리지 health 단건 요청이 ra_free/health.py의 inspect를 호출한다. Ollama를 시작하거나 모델을 올리지 않고 상태만 읽는다. DB나 Ollama 한쪽이 실패해도 나머지를 검사한다.
+- 결과에는 고정 안내와 오류 코드만 넣는다. 예외 원문, DB 접속 정보, API 키는 넣지 않는다. 외부 AI는 설정 여부만 보며 키를 시험하지 않는다.
+- PetSettings.cs는 바꾼 값을 바로 적용한다. 모델 선택은 기존 models 요청을 쓰므로 RA-Free.exe와 함께 바뀐다. 크기는 PetOptions.Size(75, 100, 125, 150)이며 AIPet의 좌표 계산은 Wide, High를 쓴다.
+- .env와 DB 설정 편집은 화면에 넣지 않았다. 테스트는 tests/test_health.py에 있다.
+
 HWP 형식 참고 자료 — 이 소프트웨어는 (주)한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.

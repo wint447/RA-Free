@@ -8,8 +8,9 @@ using System.Windows;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-// 산책, 고정, 항상 위, 전체 화면 숨김 선택을 PC별로 저장한다.
+// 산책, 고정, 항상 위, 전체 화면 숨김과 크기를 PC별로 저장한다.
 sealed class PetOptions {
+    public static readonly int[] Sizes={75,100,125,150};
     readonly string path;
     readonly Dictionary<string,bool> values=new Dictionary<string,bool> {
         { "walk",false },{ "lock",false },{ "top",true },{ "fullscreen",true }
@@ -17,11 +18,14 @@ sealed class PetOptions {
 
     // 저장한 값 중 아는 항목만 읽고 나머지는 기본값을 쓴다.
     public PetOptions(string root) {
+        Size=100;
         path=Path.Combine(root,@"data\aipet-options.txt");
         try {
             if(!File.Exists(path)) return;
             foreach(string line in File.ReadAllLines(path)) {
                 var parts=line.Split('=');
+                int size;
+                if(parts.Length==2 && parts[0].Trim()=="size" && int.TryParse(parts[1],out size) && Sizes.Contains(size)) Size=size;
                 if(parts.Length==2 && values.ContainsKey(parts[0].Trim())) values[parts[0].Trim()]=parts[1].Trim()=="1";
             }
             if(values["lock"]) values["walk"]=false;
@@ -36,9 +40,20 @@ sealed class PetOptions {
         values[name]=!values[name];
         if(name=="walk" && values["walk"]) values["lock"]=false;
         if(name=="lock" && values["lock"]) values["walk"]=false;
+        Save();
+    }
+
+    // 캐릭터 크기(%)
+    public int Size { get; private set; }
+
+    // 고른 크기를 저장한다.
+    public void Resize(int size) { Size=size; Save(); }
+
+    // 모든 항목을 한 줄씩 저장한다. 실패해도 이번 실행에는 적용한다.
+    void Save() {
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
-            File.WriteAllLines(path,values.Select(x=>x.Key+"="+(x.Value ? "1" : "0")));
+            File.WriteAllLines(path,values.Select(x=>x.Key+"="+(x.Value ? "1" : "0")).Concat(new[]{"size="+Size}));
         } catch(IOException) {} catch(UnauthorizedAccessException) {}
     }
 }

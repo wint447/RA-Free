@@ -154,7 +154,7 @@ sealed class Bubble : Window {
             loaded=true;
             scroll.ScrollToEnd();
         } catch(Exception ex) {
-            Note("대화를 불러오지 못했습니다. 접었다가 다시 열면 재시도합니다.\n"+Reason(ex),true);
+            Note("대화를 불러오지 못했습니다. 접었다가 다시 열면 재시도합니다. 우클릭 메뉴의 설정에서 연결 상태를 볼 수 있습니다.\n"+Reason(ex),true);
             status.Text="불러오기 실패";
         }
         loading=false;
@@ -385,7 +385,7 @@ sealed class Bubble : Window {
     static string Detail(PetPacket item) { return item.message+"\n["+item.code+" / "+item.request_id+"]"; }
 
     // 엔진이 보낸 오류는 그대로, 통신 실패는 점검할 위치로 안내한다.
-    static string Reason(Exception ex) {
+    internal static string Reason(Exception ex) {
         return ex is InvalidOperationException && ex.Message.Contains("[") ? ex.Message
             : "Python 연결 실패. AIPet.exe가 .venv와 desktop_bridge.py가 있는 프로젝트 폴더에 있는지 확인하세요.";
     }
