@@ -334,4 +334,11 @@ desktop/ProjectManager.cs와 Chat.cs를 desktop/build.ps1로 함께 빌드한다
 - 사용자 권한으로 실행하므로 샌드박스가 아니다. 120초와 출력 합계 64 KiB가 상한이다. COMPLETED는 처리 종료를 뜻한다. state가 passed이고 종료 코드가 0인 경우만 성공이다.
 - 출력은 진단 로그와 DB에 넣지 않는다. /diagnose는 마지막 실패의 일부만 Ollama로 보내고 도구 호출과 이력 저장을 하지 않는다. 테스트는 tests/test_commands.py와 tests/test_bridge.py에 있다.
 
+## 31. 20-3 AIPet 말풍선 1차 (DB 변경 없음)
+
+- RA-Free.exe와 별개다. desktop/build-aipet.ps1이 AIPet.cs(캐릭터), Bubble.cs와 Bubble.xaml(말풍선), PetEngine.cs(브리지 통신)를 빌드한다. PetEngine은 Chat.cs의 Worker와 같은 규격을 따로 구현한 것이므로 브리지 규격을 바꾸면 양쪽을 고친다.
+- 로컬 일반 대화만 지원하며 AIPet 대화방을 쓴다. 처음 펼칠 때 load와 preload를 보낸다. 접기는 Hide라서 답변을 계속 받고, 종료하면 stdin을 닫아 중지한다.
+- 중복 실행 검사는 데스크톱과 폴더별이다. Codex 등이 숨은 데스크톱에 띄운 캐릭터 때문에 실행되지 않던 문제를 막는다. 테스트로 띄운 EXE는 끝나면 종료한다.
+- 숨은 데스크톱에서는 창 메시지로 보낸 마우스 클릭이 WPF에 전달되지 않는다.
+
 HWP 형식 참고 자료 — 이 소프트웨어는 (주)한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.

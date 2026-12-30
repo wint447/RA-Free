@@ -173,6 +173,15 @@ DB 백업은 `.\.venv\Scripts\python.exe -m ra_free.database backup`이며 `data
 > [!NOTE]
 > `RA-Free.exe`는 같은 폴더의 `.venv`와 Python 소스를 사용합니다. EXE만 따로 옮기지 말고 바탕화면에는 바로 가기를 만드세요.
 
+### 데스크톱 캐릭터 (선택)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\desktop\build-aipet.ps1
+.\AIPet.exe
+```
+
+화면 오른쪽 아래에 캐릭터가 나타납니다. **클릭하면 말풍선 대화창이 열리고**, 다시 클릭하거나 Esc를 누르면 접힙니다. `RA-Free.exe`를 켜지 않아도 됩니다. 대화는 `AIPet` 대화방에 저장되며, 프로젝트 파일 검색과 외부 AI는 `RA-Free.exe`에서 사용합니다.
+
 ## 사용 방법
 
 ### 채팅 창

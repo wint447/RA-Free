@@ -1,0 +1,125 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+
+// 말풍선에 필요한 대화, 단건 응답과 스트리밍 이벤트만 읽는다.
+public class PetTurn { public string prompt, answer; }
+public class PetReply { public string error; public PetTurn[] rows; }
+public class PetPacket { public string type, request_id, content, code, message, finish_reason, label, detail; }
+
+// 요청 하나를 맡는 Python 자식 프로세스의 통신과 중지를 관리한다.
+sealed class PetEngine {
+    readonly object gate=new object();
+    readonly TaskCompletionSource<bool> ended=new TaskCompletionSource<bool>();
+    Process process;
+    string requestId;
+    bool cancelled, finished;
+
+    // 정상 중지에 응답하지 않아 강제로 종료했는지 알려준다.
+    public bool Forced { get; private set; }
+
+    // 실행 파일 옆의 가상환경 Python을 창 없이 실행하는 설정을 만든다.
+    static ProcessStartInfo Python(string arguments) {
+        string root=AppDomain.CurrentDomain.BaseDirectory;
+        return new ProcessStartInfo(Path.Combine(root,@".venv\Scripts\python.exe"),"-X utf8 desktop_bridge.py"+arguments) {
+            WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,StandardOutputEncoding=Encoding.UTF8,
+            RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true
+        };
+    }
+
+    // 요청을 UTF-8 JSON 한 줄로 전송한다.
+    static void Write(Process child,object value) {
+        var bytes=Encoding.UTF8.GetBytes(new JavaScriptSerializer { MaxJsonLength=32000000 }.Serialize(value)+"\n");
+        child.StandardInput.BaseStream.Write(bytes,0,bytes.Length);
+        child.StandardInput.BaseStream.Flush();
+    }
+
+    // 저장된 대화를 한 번에 조회한다.
+    public static PetReply Load(string room) {
+        using(var child=Process.Start(Python(""))) {
+            var drain=child.StandardError.BaseStream.CopyToAsync(Stream.Null);
+            Write(child,new { action="load",session=room });
+            child.StandardInput.Close();
+            string output=child.StandardOutput.ReadToEnd();
+            child.WaitForExit();
+            var reply=new JavaScriptSerializer { MaxJsonLength=32000000 }.Deserialize<PetReply>(output);
+            if(reply==null) throw new InvalidDataException();
+            return reply;
+        }
+    }
+
+    // 요청을 보내고 종료 이벤트까지 호출한 스레드에서 순서대로 전달한다.
+    public async Task Run(object request,Action<PetPacket> receive) {
+        try {
+            await Task.Run(()=>Start(request));
+            var json=new JavaScriptSerializer { MaxJsonLength=32000000 };
+            string line;
+            while((line=await process.StandardOutput.ReadLineAsync())!=null) {
+                var item=json.Deserialize<PetPacket>(line);
+                if(item==null || item.type==null) throw new InvalidDataException();
+                bool last=item.type=="COMPLETED" || item.type=="CANCELLED" || item.type=="ERROR"
+                    || item.type=="PRELOAD_READY" || item.type=="PRELOAD_SKIPPED";
+                lock(gate) {
+                    if(item.type=="START") requestId=item.request_id;
+                    if(last) finished=true;
+                }
+                receive(item);
+                if(last) return;
+            }
+            throw new EndOfStreamException();
+        } finally {
+            var cleanup=Task.Run((Action)Release);
+        }
+    }
+
+    // 표준 입력은 중지 요청을 위해 열어 두고 오류 출력은 저장하지 않고 비운다.
+    void Start(object request) {
+        lock(gate) {
+            process=Process.Start(Python(" --stream"));
+            var drain=process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+            Write(process,request);
+            if(cancelled) Write(process,new { action="cancel" });
+        }
+    }
+
+    // 중지를 먼저 요청하고 제한 시간 안에 끝나지 않은 이 자식만 강제 종료한다.
+    public async Task Cancel(int timeout) {
+        await Task.Run(()=>{
+            lock(gate) {
+                if(cancelled || finished) return;
+                cancelled=true;
+                if(process==null) return;
+                try { Write(process,requestId==null ? (object)new { action="cancel" } : new { action="cancel",request_id=requestId }); }
+                catch(Exception) { /* 이미 종료된 자식은 Run에서 처리한다. */ }
+            }
+        });
+        await Task.WhenAny(ended.Task,Task.Delay(timeout));
+        lock(gate) {
+            if(finished || process==null) return;
+            try { if(!process.HasExited) { Forced=true; process.Kill(); } } catch(Exception) { }
+        }
+    }
+
+    // 표준 입력을 닫아 앱이 종료됨을 알린다. 엔진은 이를 중지로 처리한다.
+    public void Disconnect() {
+        lock(gate) {
+            cancelled=true;
+            try { if(process!=null) process.StandardInput.Close(); } catch(Exception) { }
+        }
+    }
+
+    // 파이프와 자식 프로세스를 정리한다.
+    void Release() {
+        try {
+            lock(gate) finished=true;
+            Disconnect();
+            if(process!=null) {
+                try { if(!process.WaitForExit(5000)) process.Kill(); } catch(Exception) { }
+                process.Dispose();
+            }
+        } finally { ended.TrySetResult(true); }
+    }
+}
