@@ -5,6 +5,6 @@ $compiler = Join-Path $framework 'csc.exe'
 $target = Join-Path $root 'AIPet.exe'
 $references = @('WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','System.Xaml.dll','System.Windows.Forms.dll','System.Drawing.dll','System.Web.Extensions.dll')
 $flags = foreach ($file in $references) { '/reference:' + (Join-Path $framework $file) }
-& $compiler /nologo /target:winexe /optimize+ /codepage:65001 @flags "/resource:$PSScriptRoot\Pet.xaml,Pet.xaml" "/resource:$PSScriptRoot\Bubble.xaml,Bubble.xaml" "/out:$target" "$PSScriptRoot\AIPet.cs" "$PSScriptRoot\Bubble.cs" "$PSScriptRoot\PetEngine.cs"
+& $compiler /nologo /target:winexe /optimize+ /codepage:65001 @flags "/resource:$PSScriptRoot\Pet.xaml,Pet.xaml" "/resource:$PSScriptRoot\Bubble.xaml,Bubble.xaml" "/out:$target" "$PSScriptRoot\AIPet.cs" "$PSScriptRoot\Bubble.cs" "$PSScriptRoot\PetEngine.cs" "$PSScriptRoot\PetMarkdown.cs" "$PSScriptRoot\PetActor.cs" "$PSScriptRoot\PetLife.cs"
 if ($LASTEXITCODE -ne 0) { throw 'AIPet build failed. Close the running pet before rebuilding.' }
 Write-Output $target

@@ -6,9 +6,19 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 // 말풍선에 필요한 대화, 단건 응답과 스트리밍 이벤트만 읽는다.
-public class PetTurn { public string prompt, answer; }
-public class PetReply { public string error; public PetTurn[] rows; }
-public class PetPacket { public string type, request_id, content, code, message, finish_reason, label, detail; }
+public class PetSource { public string path; public int start, end; }
+public class PetTurn { public string prompt, answer; public PetSource[] sources; }
+public class PetReply { public string error; public PetTurn[] rows; public PetProject[] projects; }
+
+// 선택할 수 있는 프로젝트. id가 0이면 파일을 보지 않는 일반 대화다.
+public class PetProject {
+    public int id, files;
+    public string name;
+
+    // 선택 목록에 이름과 색인된 파일 수를 표시한다.
+    public override string ToString() { return id==0 ? name : name+(files>0 ? " ("+files+"개 파일)" : " (색인 전)"); }
+}
+public class PetPacket { public string type, request_id, content, code, message, finish_reason, label, detail; public long preview_id; public PetSource[] sources; }
 
 // 요청 하나를 맡는 Python 자식 프로세스의 통신과 중지를 관리한다.
 sealed class PetEngine {
@@ -37,16 +47,17 @@ sealed class PetEngine {
         child.StandardInput.BaseStream.Flush();
     }
 
-    // 저장된 대화를 한 번에 조회한다.
-    public static PetReply Load(string room) {
+    // 대화나 프로젝트 목록을 한 번에 조회하고 엔진 오류는 예외로 알린다.
+    public static PetReply Call(object request) {
         using(var child=Process.Start(Python(""))) {
             var drain=child.StandardError.BaseStream.CopyToAsync(Stream.Null);
-            Write(child,new { action="load",session=room });
+            Write(child,request);
             child.StandardInput.Close();
             string output=child.StandardOutput.ReadToEnd();
             child.WaitForExit();
             var reply=new JavaScriptSerializer { MaxJsonLength=32000000 }.Deserialize<PetReply>(output);
             if(reply==null) throw new InvalidDataException();
+            if(reply.error!=null) throw new InvalidOperationException(reply.error);
             return reply;
         }
     }

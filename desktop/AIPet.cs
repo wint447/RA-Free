@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -9,19 +10,25 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
-using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 
 // 별도 WPF 캐릭터 창. 클릭하면 말풍선 대화창을 열고 접는다.
 sealed class AIPet : Window {
     static readonly string Root=Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+    static readonly string Saved=Path.Combine(Root,@"data\aipet-position.txt");
     readonly string chat = Path.Combine(Root,"RA-Free.exe");
     readonly Canvas pet;
     readonly Bubble bubble;
-    static readonly string[] Labels={"말풍선 열기/접기","RA-Free 열기","위치 초기화","종료"};
+    readonly Border badge;
+    readonly PetActor actor;
+    readonly PetOptions options=new PetOptions(Root);
+    readonly PetWalker walker;
+    readonly DispatcherTimer watch=new DispatcherTimer { Interval=TimeSpan.FromSeconds(1.5) };
+    static readonly string[] Labels={"말풍선 열기/접기","말풍선 초기화","RA-Free 열기","캐릭터 바꾸기","동작 보기","산책","자리 고정","항상 위","전체 화면에서 숨기기","위치 초기화","숨기기","종료"};
     Point anchor;
-    bool pressed;
+    bool pressed, dragging, hidden, covered;
     Forms.NotifyIcon tray;
 
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -39,19 +46,32 @@ sealed class AIPet : Window {
         AllowsTransparency=true;
         Background=Brushes.Transparent;
         ResizeMode=ResizeMode.NoResize;
-        Topmost=true;
+        Topmost=options["top"];
         ShowActivated=false;
         ShowInTaskbar=false;
         SizeToContent=SizeToContent.WidthAndHeight;
         using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Pet.xaml"))
             pet=(Canvas)XamlReader.Load(stream);
-        LoadSkin();
+        actor=new PetActor(pet,Root);
         Content=pet;
         Cursor=Cursors.Hand;
         ToolTip="클릭 · 말풍선 열기/접기    끌기 · 이동    우클릭 · 메뉴";
-        bubble=new Bubble(this);
-        Home();
-        MouseLeftButtonDown+=(s,e)=>{anchor=e.GetPosition(this);pressed=true;CaptureMouse();};
+        bubble=new Bubble(this) { Topmost=options["top"] };
+        walker=new PetWalker(this,actor,()=>options["walk"] && IsVisible && !IsMouseOver && !pressed && !dragging && !bubble.IsVisible
+            && bubble.Mood=="idle" && (actor.Mood=="idle" || actor.Mood=="walk" || actor.Mood=="sit"),()=>Area(Screen()));
+        watch.Tick+=(s,e)=>CheckScreen();
+        badge=new Border { Width=24,Height=24,CornerRadius=new CornerRadius(12),BorderBrush=Brushes.White,BorderThickness=new Thickness(2),
+            Visibility=Visibility.Hidden,Child=new TextBlock { Foreground=Brushes.White,FontWeight=FontWeights.Bold,FontSize=12,
+                HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center } };
+        Canvas.SetLeft(badge,pet.Width-28);
+        Canvas.SetTop(badge,4);
+        pet.Children.Add(badge);
+        bubble.Finished+=Notify;
+        bubble.Changed+=mood=>{walker.Halt();actor.React(mood);};
+        bubble.IsVisibleChanged+=(s,e)=>{if(bubble.IsVisible) {badge.Visibility=Visibility.Hidden;walker.Halt();}};
+        Restore();
+        MouseEnter+=(s,e)=>walker.Halt();
+        MouseLeftButtonDown+=(s,e)=>{walker.Halt();anchor=e.GetPosition(this);pressed=true;CaptureMouse();};
         MouseLeave+=(s,e)=>{if(!IsMouseCaptured) pressed=false;};
         LostMouseCapture+=(s,e)=>pressed=false;
         MouseMove+=(s,e)=>{
@@ -61,12 +81,19 @@ sealed class AIPet : Window {
                Math.Abs(delta.Y)<SystemParameters.MinimumVerticalDragDistance) return;
             pressed=false;
             ReleaseMouseCapture();
-            if(Mouse.LeftButton==MouseButtonState.Pressed) DragMove();
+            if(Mouse.LeftButton!=MouseButtonState.Pressed || options["lock"]) return;
+            dragging=true;
+            actor.React("drag");
+            try { DragMove(); } finally { dragging=false; }
+            Settle();
+            // 끄는 동안 답변 상태가 바뀌었으면 최신 상태를 따른다.
+            actor.React(bubble.Mood);
         };
         MouseLeftButtonUp+=(s,e)=>{
             if(!pressed) return;
             pressed=false;
             ReleaseMouseCapture();
+            actor.Touch();
             bubble.Toggle();
         };
         var menu=new ContextMenu();
@@ -75,38 +102,13 @@ sealed class AIPet : Window {
             item.Click+=(s,e)=>ActionFor(label);
             menu.Items.Add(item);
         }
+        menu.Opened+=(s,e)=>{ foreach(MenuItem item in menu.Items) item.IsChecked=Checked((string)item.Header); };
         ContextMenu=menu;
         Loaded+=(s,e)=>StartPet();
         LocationChanged+=(s,e)=>{if(bubble.IsVisible)bubble.Place();};
         Closing+=(s,e)=>bubble.Shutdown();
-        Closed+=(s,e)=>{if(tray!=null)tray.Dispose();};
-    }
-
-    // 개인 스킨은 로컬에서만 읽고 파일 잠금 없이 원본 비율과 투명도를 유지한다.
-    void LoadSkin() {
-        string path=Path.Combine(Root,@"data\skins\AIPet.png");
-        if(!File.Exists(path)) return;
-        var bitmap=new BitmapImage();
-        try {
-            using(var input=File.OpenRead(path)) {
-                bitmap.BeginInit();
-                bitmap.CacheOption=BitmapCacheOption.OnLoad;
-                bitmap.StreamSource=input;
-                bitmap.DecodePixelWidth=320;
-                bitmap.EndInit();
-                bitmap.Freeze();
-            }
-        } catch(Exception) { return; }
-        var body=(Canvas)pet.FindName("Body");
-        body.Children.Clear();
-        pet.Width=148;
-        pet.Height=164;
-        var image=new Image {Source=bitmap,Width=148,Height=160,Stretch=Stretch.Uniform};
-        RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.HighQuality);
-        Canvas.SetTop(image,4);
-        body.Children.Add(image);
-        Canvas.SetTop(pet.Children[0],151);
-        Canvas.SetLeft(pet.Children[0],31);
+        SystemEvents.DisplaySettingsChanged+=ScreensChanged;
+        Closed+=(s,e)=>{watch.Stop();walker.Stop();actor.Stop();SystemEvents.DisplaySettingsChanged-=ScreensChanged;if(tray!=null)tray.Dispose();};
     }
 
     // 기본 위치는 주 모니터 작업 영역의 오른쪽 아래다.
@@ -115,27 +117,146 @@ sealed class AIPet : Window {
         Top=SystemParameters.WorkArea.Bottom-pet.Height-24;
     }
 
+    // 접혀 있는 동안 끝난 답변을 캐릭터 위의 작은 표시로 알린다.
+    void Notify(bool success) {
+        ((TextBlock)badge.Child).Text=success ? "✓" : "!";
+        badge.Background=success ? Brushes.SeaGreen : Brushes.Firebrick;
+        badge.Visibility=Visibility.Visible;
+    }
+
+    // 화면 좌표를 WPF 단위로 바꾸는 시스템 배율을 구한다.
+    static double Scale() {
+        using(var g=System.Drawing.Graphics.FromHwnd(IntPtr.Zero)) return g.DpiX/96.0;
+    }
+
+    // 모니터의 작업 영역을 WPF 단위로 반환한다.
+    static Rect Area(Forms.Screen screen) {
+        double scale=Scale();
+        var a=screen.WorkingArea;
+        return new Rect(a.Left/scale,a.Top/scale,a.Width/scale,a.Height/scale);
+    }
+
+    // 캐릭터가 가장 많이 걸친 모니터를 찾는다.
+    Forms.Screen Screen() {
+        double scale=Scale();
+        return Forms.Screen.FromRectangle(new System.Drawing.Rectangle((int)(Left*scale),(int)(Top*scale),
+            (int)(pet.Width*scale),(int)(pet.Height*scale)));
+    }
+
+    // 직접 숨겼거나 전체 화면에 가려야 하면 창을 숨기고 움직임도 멈춘다.
+    void Present() {
+        bool show=!hidden && !covered;
+        if(show==IsVisible) return;
+        if(show) {
+            Show();
+            actor.Resume(bubble.Mood);
+            if(options["walk"]) walker.Wait();
+        } else {
+            walker.Stop();
+            bubble.Hide();
+            Hide();
+            actor.Pause();
+        }
+    }
+
+    // 말풍선을 쓰는 중에는 숨기지 않는다. 전체 화면이 끝나면 다시 표시한다.
+    void CheckScreen() {
+        covered=options["fullscreen"] && !bubble.IsVisible && !dragging && FullScreen.Covers(Screen());
+        Present();
+    }
+
+    // 켜고 끄는 메뉴의 현재 상태를 반환한다.
+    bool Checked(string label) {
+        string name=Option(label);
+        return name!=null ? options[name] : label=="숨기기" && hidden;
+    }
+
+    // 메뉴 이름에 해당하는 설정 이름을 반환한다.
+    static string Option(string label) {
+        return label=="산책" ? "walk" : label=="자리 고정" ? "lock" : label=="항상 위" ? "top" : label=="전체 화면에서 숨기기" ? "fullscreen" : null;
+    }
+
+    // 설정을 바꾸고 바로 적용한다. 산책은 쉬었다가 시작한다.
+    void Apply(string name) {
+        options.Flip(name);
+        Topmost=bubble.Topmost=options["top"];
+        if(!options["walk"]) walker.Stop();
+        else if(name=="walk") walker.Wait();
+        CheckScreen();
+    }
+
+    // 끌어 놓은 자리가 화면 밖이면 가장 많이 걸친 모니터 안으로 옮기고 저장한다.
+    void Settle() {
+        var screen=Screen();
+        var area=Area(screen);
+        double width=Math.Max(1,area.Width-pet.Width), height=Math.Max(1,area.Height-pet.Height);
+        double x=Math.Max(0,Math.Min(1,(Left-area.Left)/width)), y=Math.Max(0,Math.Min(1,(Top-area.Top)/height));
+        Left=area.Left+x*width;
+        Top=area.Top+y*height;
+        walker.Anchor();
+        try {
+            Directory.CreateDirectory(Path.GetDirectoryName(Saved));
+            File.WriteAllText(Saved,String.Format(CultureInfo.InvariantCulture,"{0}|{1:0.#####}|{2:0.#####}",screen.DeviceName,x,y));
+        } catch(IOException) {} catch(UnauthorizedAccessException) {}
+    }
+
+    // 저장한 모니터의 같은 비율 위치로 옮긴다. 모니터가 없거나 값이 잘못되면 기본 위치를 쓴다.
+    void Restore() {
+        try {
+            if(File.Exists(Saved)) {
+                var parts=File.ReadAllText(Saved).Trim().Split('|');
+                double x, y;
+                if(parts.Length==3 && Double.TryParse(parts[1],NumberStyles.Float,CultureInfo.InvariantCulture,out x)
+                    && Double.TryParse(parts[2],NumberStyles.Float,CultureInfo.InvariantCulture,out y) && x>=0 && x<=1 && y>=0 && y<=1)
+                    foreach(var screen in Forms.Screen.AllScreens) if(screen.DeviceName==parts[0]) {
+                        var area=Area(screen);
+                        Left=area.Left+x*Math.Max(0,area.Width-pet.Width);
+                        Top=area.Top+y*Math.Max(0,area.Height-pet.Height);
+                        walker.Anchor();
+                        return;
+                    }
+            }
+        } catch(IOException) {} catch(UnauthorizedAccessException) {}
+        Home();
+        walker.Anchor();
+    }
+
+    // 모니터 연결이나 해상도가 바뀌면 저장값을 유지한 채 보이는 위치로 다시 놓는다.
+    void ScreensChanged(object sender,EventArgs e) { Dispatcher.BeginInvoke(new Action(Restore)); }
+
     // 우클릭과 트레이 메뉴의 공통 동작을 실행한다.
     void ActionFor(string label) {
         if(label=="종료") Close();
-        else if(label=="위치 초기화") Home();
+        else if(Option(label)!=null) Apply(Option(label));
+        else if(label=="숨기기") { hidden=!hidden; covered=false; Present(); }
+        else if(label=="위치 초기화") { Home(); Settle(); }
+        else if(label=="말풍선 초기화") bubble.Reset();
         else if(label=="RA-Free 열기") OpenChat();
-        else bubble.Toggle();
+        else if(label=="캐릭터 바꾸기") {
+            if(actor.HasSkin) actor.Switch();
+            else MessageBox.Show(this,"data\\skins\\AIPet.png에 개인 이미지를 넣고 다시 실행하면 바꿀 수 있습니다.","캐릭터 바꾸기");
+        } else if(label=="동작 보기") actor.Preview();
+        else Talk();
+    }
+
+    // 숨겨져 있으면 캐릭터부터 다시 표시하고 말풍선을 연다.
+    void Talk() {
+        hidden=covered=false;
+        Present();
+        bubble.Toggle();
     }
 
     // 천천히 움직이는 대기 상태와 트레이 메뉴를 준비한다.
     void StartPet() {
-        var body=(Canvas)pet.FindName("Body");
-        var bounce=new DoubleAnimation(0,-3,TimeSpan.FromSeconds(1.6)) {
-            AutoReverse=true,RepeatBehavior=RepeatBehavior.Forever,
-            EasingFunction=new SineEase { EasingMode=EasingMode.EaseInOut }
-        };
-        body.RenderTransform.BeginAnimation(TranslateTransform.YProperty,bounce);
+        actor.Start();
         var menu=new Forms.ContextMenuStrip();
         foreach(var label in Labels)
             menu.Items.Add(label,null,(s,e)=>ActionFor(label));
         tray=new Forms.NotifyIcon { Icon=System.Drawing.SystemIcons.Application,Text="AIPet",ContextMenuStrip=menu,Visible=true };
-        tray.DoubleClick+=(s,e)=>bubble.Toggle();
+        menu.Opening+=(s,e)=>{ foreach(Forms.ToolStripMenuItem item in menu.Items) item.Checked=Checked(item.Text); };
+        tray.DoubleClick+=(s,e)=>Talk();
+        if(options["walk"]) walker.Wait();
+        watch.Start();
     }
 
     // 같은 폴더의 채팅 창을 다시 사용하고 없을 때만 실행한다.
@@ -171,13 +292,14 @@ sealed class AIPet : Window {
     // 자체 점검 또는 데스크톱당 한 개의 캐릭터를 실행한다.
     [STAThread]
     static int Main(string[] args) {
-        var app=new Application();
+        // 말풍선을 연 적이 없어도 캐릭터를 닫으면 프로세스를 끝낸다.
+        var app=new Application { ShutdownMode=ShutdownMode.OnMainWindowClose };
         var window=new AIPet();
         if(args.Length==1 && args[0]=="--check") {
             var body=window.pet.FindName("Body") as Canvas;
             bool custom=File.Exists(Path.Combine(Root,@"data\skins\AIPet.png"));
-            return body!=null && window.bubble.Ready && body.RenderTransform is TranslateTransform && File.Exists(window.chat)
-                && (!custom || body.Children[0] is Image) ? 0 : 1;
+            return body!=null && window.bubble.Ready && body.RenderTransform is TransformGroup && File.Exists(window.chat)
+                && (!custom || window.actor.HasSkin) ? 0 : 1;
         }
         bool first;
         using(var mutex=new System.Threading.Mutex(true,InstanceName(),out first)) {

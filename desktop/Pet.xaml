@@ -1,25 +1,55 @@
-<Canvas xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="124" Height="130">
-  <Ellipse Canvas.Left="19" Canvas.Top="110" Width="86" Height="12" Fill="#400F1D36"/>
+<Canvas xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="148" Height="164">
+  <Ellipse Canvas.Left="31" Canvas.Top="151" Width="86" Height="12" Fill="#400F1D36"/>
   <Canvas Name="Body">
-    <Canvas.RenderTransform><TranslateTransform/></Canvas.RenderTransform>
-    <Path Data="M83,96 C113,108 101,73 114,78 C128,83 115,121 82,108Z" Fill="#72E4D0" Stroke="#192443" StrokeThickness="3"/>
-    <Ellipse Canvas.Left="33" Canvas.Top="66" Width="58" Height="48" Fill="#60D0CC" Stroke="#192443" StrokeThickness="3"/>
-    <Ellipse Canvas.Left="42" Canvas.Top="82" Width="40" Height="29" Fill="#E8FFFA"/>
-    <Path Data="M33,109 Q35,96 51,103 Q60,116 40,115Z M91,109 Q89,96 73,103 Q64,116 84,115Z" Fill="#A0F7DA" Stroke="#192443" StrokeThickness="3"/>
-    <Path Stroke="#192443" StrokeThickness="3.5" StrokeLineJoin="Round"
-          Data="M17,53 Q12,30 20,12 Q37,14 47,29 Q62,26 77,29 Q87,14 104,12 Q112,30 107,53 C119,99 5,99 17,53Z">
-      <Path.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-        <GradientStop Color="#D0FFE9" Offset="0"/><GradientStop Color="#57D7CF" Offset="1"/>
-      </LinearGradientBrush></Path.Fill>
-    </Path>
-    <Path Data="M23,36 L25,21 37,31Z M101,36 L99,21 87,31Z" Fill="#537090"/>
-    <Rectangle Canvas.Left="24" Canvas.Top="40" Width="76" Height="38" RadiusX="18" RadiusY="18" Fill="#17263F"/>
-    <Canvas Name="Eyes">
-      <Ellipse Canvas.Left="40" Canvas.Top="49" Width="8" Height="15" Fill="#B2FFF1"/>
-      <Ellipse Canvas.Left="76" Canvas.Top="49" Width="8" Height="15" Fill="#B2FFF1"/>
+    <Canvas Name="Basic">
+      <Canvas.RenderTransform><TransformGroup><ScaleTransform ScaleX="1.1" ScaleY="1.1"/><TranslateTransform X="6" Y="28"/></TransformGroup></Canvas.RenderTransform>
+      <Path Name="Tail" Data="M83,100 C113,110 101,77 113,81 C126,86 114,122 82,112Z" Fill="#72E4D0" Stroke="#192443" StrokeThickness="3"/>
+      <Canvas Name="Stand">
+        <Path Name="FootL" Data="M33,115 Q35,100 51,107 Q60,120 40,119Z" Fill="#A0F7DA" Stroke="#192443" StrokeThickness="3">
+          <Path.RenderTransform><TranslateTransform/></Path.RenderTransform>
+        </Path>
+        <Path Name="FootR" Data="M91,115 Q89,100 73,107 Q64,120 84,119Z" Fill="#A0F7DA" Stroke="#192443" StrokeThickness="3">
+          <Path.RenderTransform><TranslateTransform/></Path.RenderTransform>
+        </Path>
+      </Canvas>
+      <Canvas Name="Upper">
+        <Canvas.RenderTransform><TranslateTransform/></Canvas.RenderTransform>
+        <Ellipse Canvas.Left="35" Canvas.Top="66" Width="54" Height="48" Fill="#60D0CC" Stroke="#192443" StrokeThickness="3"/>
+        <Ellipse Canvas.Left="44" Canvas.Top="82" Width="36" Height="28" Fill="#E8FFFA"/>
+        <Path Data="M62,92 L65,98 71,100 65,102 62,108 59,102 53,100 59,98Z" Fill="#246F86"/>
+        <Canvas Name="Head">
+          <Canvas.RenderTransform><RotateTransform CenterX="62" CenterY="82"/></Canvas.RenderTransform>
+          <Path Stroke="#192443" StrokeThickness="3.5" StrokeLineJoin="Round"
+                Data="M17,53 Q12,30 20,12 Q37,14 47,29 Q62,26 77,29 Q87,14 104,12 Q112,30 107,53 C119,99 5,99 17,53Z">
+            <Path.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+              <GradientStop Color="#D0FFE9" Offset="0"/><GradientStop Color="#57D7CF" Offset="1"/>
+            </LinearGradientBrush></Path.Fill>
+          </Path>
+          <Path Data="M23,36 L25,21 37,31Z M101,36 L99,21 87,31Z" Fill="#537090"/>
+          <Rectangle Canvas.Left="24" Canvas.Top="40" Width="76" Height="38" RadiusX="18" RadiusY="18" Fill="#17263F"/>
+          <Canvas Name="Eyes">
+            <Canvas.RenderTransform><ScaleTransform CenterY="56.5"/></Canvas.RenderTransform>
+            <Ellipse Canvas.Left="40" Canvas.Top="49" Width="8" Height="15" Fill="#B2FFF1"/>
+            <Ellipse Canvas.Left="76" Canvas.Top="49" Width="8" Height="15" Fill="#B2FFF1"/>
+          </Canvas>
+          <Path Name="Smile" Visibility="Hidden" Data="M37,59 Q44,47 51,59 M73,59 Q80,47 87,59" Stroke="#B2FFF1" StrokeThickness="4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+          <Path Name="Sad" Visibility="Hidden" Data="M38,60 L50,54 M86,60 L74,54" Stroke="#B2FFF1" StrokeThickness="4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+          <Path Name="Mouth" Data="M56,65 Q62,72 68,65" Stroke="#DFFFFF" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+          <Path Data="M32,67 H38 M86,67 H92" Stroke="#FF9DA7" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+        </Canvas>
+        <Rectangle Name="ArmL" Canvas.Left="33" Canvas.Top="83" Width="13" Height="27" RadiusX="6.5" RadiusY="6.5" Fill="#A0F7DA" Stroke="#192443" StrokeThickness="3">
+          <Rectangle.RenderTransform><RotateTransform Angle="22" CenterX="6.5" CenterY="6.5"/></Rectangle.RenderTransform>
+        </Rectangle>
+        <Rectangle Name="ArmR" Canvas.Left="78" Canvas.Top="83" Width="13" Height="27" RadiusX="6.5" RadiusY="6.5" Fill="#A0F7DA" Stroke="#192443" StrokeThickness="3">
+          <Rectangle.RenderTransform><RotateTransform Angle="-22" CenterX="6.5" CenterY="6.5"/></Rectangle.RenderTransform>
+        </Rectangle>
+      </Canvas>
+      <Canvas Name="Sit" Visibility="Hidden">
+        <Ellipse Canvas.Left="32" Canvas.Top="105" Width="24" Height="17" Fill="#A0F7DA" Stroke="#192443" StrokeThickness="3"/>
+        <Ellipse Canvas.Left="68" Canvas.Top="105" Width="24" Height="17" Fill="#A0F7DA" Stroke="#192443" StrokeThickness="3"/>
+        <Ellipse Canvas.Left="39" Canvas.Top="110" Width="10" Height="7" Fill="#537090"/>
+        <Ellipse Canvas.Left="75" Canvas.Top="110" Width="10" Height="7" Fill="#537090"/>
+      </Canvas>
     </Canvas>
-    <Path Data="M56,63 Q62,71 68,63" Stroke="#DFFFFF" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-    <Path Data="M34,65 H40 M84,65 H90" Stroke="#FF9DA7" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-    <Path Data="M62,90 L65,96 71,98 65,100 62,106 59,100 53,98 59,96Z" Fill="#246F86"/>
   </Canvas>
 </Canvas>

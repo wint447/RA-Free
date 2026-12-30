@@ -337,8 +337,39 @@ desktop/ProjectManager.cs와 Chat.cs를 desktop/build.ps1로 함께 빌드한다
 ## 31. 20-3 AIPet 말풍선 1차 (DB 변경 없음)
 
 - RA-Free.exe와 별개다. desktop/build-aipet.ps1이 AIPet.cs(캐릭터), Bubble.cs와 Bubble.xaml(말풍선), PetEngine.cs(브리지 통신)를 빌드한다. PetEngine은 Chat.cs의 Worker와 같은 규격을 따로 구현한 것이므로 브리지 규격을 바꾸면 양쪽을 고친다.
-- 로컬 일반 대화만 지원하며 AIPet 대화방을 쓴다. 처음 펼칠 때 load와 preload를 보낸다. 접기는 Hide라서 답변을 계속 받고, 종료하면 stdin을 닫아 중지한다.
+- 로컬 대화만 지원하며 AIPet 대화방을 쓴다. 처음 펼칠 때 load와 preload를 보낸다. 접기는 Hide라서 답변을 계속 받고, 종료하면 stdin을 닫아 중지한다.
 - 중복 실행 검사는 데스크톱과 폴더별이다. Codex 등이 숨은 데스크톱에 띄운 캐릭터 때문에 실행되지 않던 문제를 막는다. 테스트로 띄운 EXE는 끝나면 종료한다.
 - 숨은 데스크톱에서는 창 메시지로 보낸 마우스 클릭이 WPF에 전달되지 않는다.
+
+## 32. 20-2 AIPet 위치 저장 (DB 변경 없음)
+
+- AIPet.cs의 Settle이 끌어 놓은 자리를 화면 안으로 맞추고 data/aipet-position.txt에 `모니터|가로 비율|세로 비율`로 저장한다. Restore는 시작할 때와 화면 구성이 바뀔 때 호출한다. 저장한 모니터가 없으면 Home을 쓰되 저장값은 지우지 않아 다시 연결하면 돌아간다.
+- 종료 방식은 OnMainWindowClose다. 기본값이면 열지 않은 말풍선 창이 남아 프로세스가 끝나지 않는다.
+
+## 33. 20-3 보완 (DB 변경 없음)
+
+- 수신 중에는 일반 글상자에 이어 쓰고 끝난 뒤 Bubble.Finish가 PetMarkdown.Render로 바꾼다. 굵게, 짧은 코드, 코드 블록, 제목, 목록만 지원하며 표와 링크는 원문대로 둔다. 복사는 서식 적용 전 원문을 쓴다.
+- 초기화(35장)는 방 이름만 바꾸고 data/aipet-room.txt에 기억한다. 방은 첫 질문을 보낼 때 DB에 생긴다. 이전 방으로 돌아가는 기능은 AIPet에 없다.
+- 접힌 동안의 완료는 Bubble.Finished → AIPet.Notify로 표시하고 말풍선을 열면 지운다.
+
+## 34. 20-4 상태별 동작 1차 (DB 변경 없음)
+
+- Bubble.Feel → Changed → PetActor.React로 think, talk, done, error, idle을 전달한다. drag는 AIPet이, wave·smile·tilt·sit은 PetActor.Fidget이 대기 중에 고른다. 90초 쉬면 앉는다.
+- 포즈는 Pet.xaml의 이름 붙은 부위(ArmL, ArmR, Head, Eyes, Smile, Sad, Stand, Sit, Upper)를 PetActor.Pose가 바꾼다. 개인 스킨은 이미지 한 장이므로 전체 회전·이동·늘이기만 적용한다.
+- 선택한 캐릭터는 data/aipet-character.txt에 저장한다. 애니메이션은 초당 30장으로 제한한다.
+
+## 35. AIPet 프로젝트 선택과 초기화 (DB 변경 없음)
+
+- Bubble의 Projects 목록은 브리지 projects 요청으로 채우고 선택 번호를 data/aipet-project.txt에 저장한다. load와 stream에 project_id를 넣으므로 대화는 프로젝트별로 나뉜다. 없어진 프로젝트면 일반 대화로 돌아간다.
+- 프로젝트가 없으면 엔진이 파일 도구를 주지 않는다. 파일 질문으로 보이면 선택 안내를 한 번 표시한다.
+- 참고한 파일은 CONTEXT_READY와 TOOL의 sources, 이력의 sources로 표시한다. 변경안이 와도 말풍선에서는 저장하지 않는다.
+- Reset은 답변 중이면 중지를 기다린 뒤 화면과 입력을 비우고 새 방으로 바꾼다. DB의 이전 대화는 지우지 않는다.
+
+## 36. 20-5 산책, 고정, 전체 화면 대응 1차 (DB 변경 없음)
+
+- PetLife.cs의 PetOptions가 data/aipet-options.txt에 walk, lock, top, fullscreen을 저장한다. 산책과 고정은 함께 켜지지 않는다.
+- PetWalker는 놓은 자리(Anchor) 좌우 220 안에서 걷는다. 마우스를 올리거나 말풍선을 열거나 대화 상태가 바뀌면 멈춘다. 걸은 위치는 저장하지 않는다.
+- FullScreen.Covers는 앞쪽 창의 크기와 종류만 1.5초마다 확인하고 제목이나 내용은 읽지 않는다. 숨길 때는 AIPet.Present가 산책과 애니메이션을 멈춘다.
+- 개인 스킨은 위치만 옮긴다. 발과 몸 방향은 내장 캐릭터에만 적용한다.
 
 HWP 형식 참고 자료 — 이 소프트웨어는 (주)한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
