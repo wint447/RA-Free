@@ -16,6 +16,7 @@ from .pricing import cost, reservation
 from .core.token_manager import Budget, ContextOverflow
 from . import model_registry
 from .tools.builtin import TOOLS
+from .tools.files import RANGE
 from .tools.runner import MAX_ROUNDS, Runner, Scope, parse
 from .database.repositories.runs import Run
 
@@ -125,7 +126,7 @@ def chat(provider, session, prompt, db=DB, *, project_id=None, task=None, source
 # 모델 응답을 조각별로 전달하고 완료 신호가 확인된 대화만 저장한다. 외부 제공자는 승인 검사(check)가 필수다.
 # 승인이 필요한 도구는 approve가 True를 반환할 때만 실행한다.
 def stream_chat(provider, session, prompt, db=DB, *, project_id=None, task=None,
-                cancel=None, check=None, approve=None) -> Iterator[StreamEvent]:
+                cancel=None, check=None, approve=None, agent=None) -> Iterator[StreamEvent]:
     cancel = cancel or Cancellation()
     started = monotonic()
     with request_scope() as rid:
@@ -143,20 +144,30 @@ def stream_chat(provider, session, prompt, db=DB, *, project_id=None, task=None,
         if outside and check is None:
             raise ProviderError("APPROVAL", "외부 전송 확인이 필요합니다.")
         tools = [] if outside else available_tools(provider, settings(provider, db)[0], db, project_id)
+        if agent is not None:
+            if outside:
+                raise ValueError("Agent 작업은 로컬 모델만 사용합니다.")
+            tools = [t for t in tools if t.name in agent.allowed]
+        # 줄 지정 미리보기에는 원문이 자동 제공된다. 추가 탐색으로 모델이 빗나가지 않게 한다.
+        preview = [tool for tool in tools if tool.name == "preview_edit"]
+        if preview and RANGE.search(prompt) and any(word in prompt.lower() for word in ("preview_edit", "미리보기", "미리 보여", "diff")):
+            tools = preview
         definitions = [tool.definition() for tool in tools]
         try:
             scope, context = prepare(provider, session, prompt, db, project_id, task,
                                      (lambda budget: tool_reserve(budget, tools, definitions)) if tools else None,
-                                     any(tool.access == "read" for tool in tools))
+                                     any(tool.name == "read_file" for tool in tools))
         except ContextOverflow:
             if not tools:
                 raise
             # 도구 설명 때문에 질문이 들어가지 않으면 도구 없이 답한다.
             tools = definitions = []
             scope, context = prepare(provider, session, prompt, db, project_id, task)
+        if agent is not None and scope[1] != agent.task.model:
+            raise ValueError("작업 도중 모델이 변경되었습니다.")
         if check:
             check(scope, context)
-        run = Run(db, rid, scope, project_id, "stream", started, **reserve(scope, context))
+        run = Run(db, rid, scope, project_id, "agent" if agent is not None else "stream", started, **reserve(scope, context))
         cancel.check()
         # 참고한 파일이 있을 때만 출처를 덧붙여 기존 소비자와 호환한다.
         yield StreamEvent(type="CONTEXT_READY", request_id=rid, model=scope[1],
@@ -166,7 +177,20 @@ def stream_chat(provider, session, prompt, db=DB, *, project_id=None, task=None,
         usage = None
         inference = monotonic()
         checkpoint = inference
-        runner = Runner(tools, Scope(db, rid, project_id, count=context.budget.count), cancel, approve)
+        # 명시한 단일 파일·줄 범위는 모델이 임의로 확대하지 못하게 한다.
+        ranges = RANGE.findall(prompt) if preview else []
+        edit_range = None
+        if len(ranges) > 1:
+            # 서로 다른 범위를 한 번의 변경안으로 해석하지 않는다.
+            tools = [tool for tool in tools if tool.name != "preview_edit"]
+            definitions = [tool.definition() for tool in tools]
+        if len(ranges) == 1:
+            target, start, end = ranges[0]
+            edit_range = (target, int(start), int(end or start))
+        if agent is not None:
+            edit_range = agent.range
+        runner = Runner(tools, Scope(db, rid, project_id, count=context.budget.count,
+                                     edit_range=edit_range), cancel, approve)
         messages = list(context.messages)
 
         # 모델이 도구를 요청하는 동안 결과를 붙여 다시 묻고, 마지막 차례에는 도구 없이 답하게 한다.
@@ -177,6 +201,8 @@ def stream_chat(provider, session, prompt, db=DB, *, project_id=None, task=None,
             for turn in range(MAX_ROUNDS):
                 offered = definitions if turn < MAX_ROUNDS - 1 else []
                 raw, text = [], []
+                if agent is not None:
+                    agent.consume("inferences")
                 with closing(stream(scope[1], context, cancel, messages, offered)) as chunks:
                     for kind, data in chunks:
                         if kind == "TOOL_CALLS":
@@ -196,6 +222,8 @@ def stream_chat(provider, session, prompt, db=DB, *, project_id=None, task=None,
                     room = (budget.context - budget.output - budget.estimate(messages)
                             - tool_space(budget, definitions) - 12)
                     known = len(context.evidence)
+                    if agent is not None:
+                        agent.consume("tool_calls")
                     with request_scope(rid):
                         report, result = runner.run(call, room, context.evidence)
                     content = json.dumps(result, ensure_ascii=False)
@@ -231,7 +259,7 @@ def stream_chat(provider, session, prompt, db=DB, *, project_id=None, task=None,
                     pieces.append(data["content"])
                     yield StreamEvent(type="DELTA", request_id=rid, content=data["content"])
                     if len(pieces) == 1 or monotonic() - checkpoint >= 2:
-                        run.checkpoint("".join(pieces))
+                        run.checkpoint(None if agent is not None else "".join(pieces))
                         checkpoint = monotonic()
                 else:
                     usage = merge(usage, data)
@@ -243,17 +271,21 @@ def stream_chat(provider, session, prompt, db=DB, *, project_id=None, task=None,
             raise ProviderError("STREAM_INVALID_RESPONSE", "완성된 답변이 없습니다.")
         yield StreamEvent(type="USAGE", request_id=rid, **usage, **(
             {"cost": cost(provider, scope[1], usage["input_tokens"], usage["output_tokens"])} if outside else {}))
-        if not cancel.finish():
-            raise Cancelled
-        tokens = {key: usage[key] for key in ("input_tokens", "output_tokens")}
-        repository.save(db, scope, prompt, answer, elapsed, project_id=project_id,
-                        context=context, tokens=tokens, run=run)
+        if agent is not None:
+            cancel.check()
+            run.finish("COMPLETED")
+        else:
+            if not cancel.finish():
+                raise Cancelled
+            tokens = {key: usage[key] for key in ("input_tokens", "output_tokens")}
+            repository.save(db, scope, prompt, answer, elapsed, project_id=project_id,
+                            context=context, tokens=tokens, run=run)
         outcome = "COMPLETED"
         details["finish_reason"] = usage["finish_reason"]
     except Cancelled:
         pass
     except Exception as exc:
-        if cancel.finish():
+        if agent is not None or cancel.finish():
             with request_scope(rid):
                 event("stream.failed", exc=exc, provider=provider, start=started)
             outcome = "ERROR"
@@ -264,7 +296,7 @@ def stream_chat(provider, session, prompt, db=DB, *, project_id=None, task=None,
         with request_scope(rid):
             if run and outcome != "COMPLETED":
                 run.abort("FAILED" if outcome == "ERROR" else "CANCELLED",
-                          "".join(pieces), details.get("code"))
+                          None if agent is not None else "".join(pieces), details.get("code"))
             if outcome != "ERROR":
                 event("stream." + outcome.lower(), provider=provider, start=started,
                       metrics=run.stats if run else None)

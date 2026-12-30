@@ -4,6 +4,7 @@ import re
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from ..database.dialect import execute
 from ..database import db_engine
 from ..database.models import ProjectFile
 from ..diagnostics import event, trace
@@ -27,7 +28,7 @@ def lookup(db, project_id, question, limit=LIMIT):
     words = query_words(question)
     if not words:
         if re.search(r"프로젝트|구조|개요|project|overview", question, re.I):
-            return [dict(r) for r in db.exec_driver_sql(OVERVIEW, (project_id,)).mappings()]
+            return [dict(r) for r in execute(db, OVERVIEW, (project_id,)).mappings()]
         return []
     terms = {t for forms in words.values() for form in forms
              for t in ([form, *pairs(form)] if "가" <= form[0] <= "힣" else [form])}
@@ -38,7 +39,9 @@ def lookup(db, project_id, question, limit=LIMIT):
         r"\b(?:def|class|function|interface|struct|enum|void|Task|string|bool|int|table)\s+(?:%s)\b"
         % "|".join(symbols), re.I)
     ranked = []
-    for row in db.exec_driver_sql(QUERY, (query, project_id)).mappings():
+    rows = (execute(db, "SELECT * FROM public.search_chunks(?,?)", (project_id,query))
+            if db.dialect.name == "postgresql" else execute(db, QUERY, (query,project_id)))
+    for row in rows.mappings():
         text = (row["path"] + "\n" + row["content"]).casefold()
         hits = sum(any(form in text for form in forms) for forms in words.values())
         named = row["path"].rpartition("/")[2].lower() in names

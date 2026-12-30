@@ -1,11 +1,11 @@
 from sqlalchemy import delete, select
-from sqlalchemy.dialects.sqlite import insert
+from ..dialect import insert
 from ..models import Setting
 
 
 # 사용자가 설정한 값이 있으면 유지한다.
 def default(db, key, value):
-    db.execute(insert(Setting).values(key=key, value=value)
+    db.execute(insert(db, Setting).values(key=key, value=value)
                .on_conflict_do_nothing(index_elements=["key"]))
 
 
@@ -16,7 +16,7 @@ def get(db, key):
 
 # 사용자가 선택한 값으로 등록하거나 교체한다.
 def put(db, key, value):
-    db.execute(insert(Setting).values(key=key, value=value)
+    db.execute(insert(db, Setting).values(key=key, value=value)
                .on_conflict_do_update(index_elements=["key"], set_=dict(value=value)))
 
 

@@ -41,7 +41,9 @@ def cost(provider, model, inputs, outputs, day=None):
 
 # DB에 저장된 세계 표준시를 사용자 PC의 날짜로 바꾼다.
 def local_day(created):
-    return created.replace(tzinfo=timezone.utc).astimezone().date()
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return created.astimezone().date()
 
 
 # 요청 하나를 비용 확정, 진행 중, 서버 거절, 비용 미확인으로 나누고 예산에 잡을 금액을 정한다.

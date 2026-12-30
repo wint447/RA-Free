@@ -8,6 +8,7 @@ import operator
 import re
 
 from .files import FILE_TOOLS
+from .commands import PRESETS, suggest
 from .registry import Registry, Tool
 
 BITS = 4096
@@ -107,4 +108,9 @@ TOOLS = Registry(
              key: dict(type="string") for key in ("date", "weekday", "time", "utc_offset")}),
          current_time, lambda args, result: f"{result['date']} {result['weekday']} {result['time']}"),
     *FILE_TOOLS,
+    Tool("suggest_check", "검증 명령 제안", "Python 검증 또는 RA-Free Windows 앱 빌드(desktop)를 제안한다. 실행은 사용자가 /run 명령으로 승인한다.",
+         dict(type="object", required=["kind"], properties=dict(kind=dict(type="string", enum=list(PRESETS)))),
+         dict(type="object", required=["command", "status"], properties=dict(
+             command=dict(type="string"), status=dict(type="string"))),
+         suggest, lambda args, result: result["command"] + " · " + result["status"], "read"),
 )

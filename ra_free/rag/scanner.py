@@ -77,7 +77,7 @@ def byte_limit(path):
     return MAX_FILE if Path(path).suffix.lower() in FORMATS else MAX_BYTES
 
 
-def scan(root, failures=None, *, excluded=None, check=None):
+def scan(root, failures=None, *, excluded=None, check=None, allow_empty=None):
     root = Path(root)
     failures = [] if failures is None else failures
 
@@ -129,7 +129,7 @@ def scan(root, failures=None, *, excluded=None, check=None):
             except (OSError, RuntimeError):
                 failures.append(prefix + name + " (파일 정보 확인 실패)")
                 continue
-            if not 0 < info.st_size <= byte_limit(file):
+            if info.st_size > byte_limit(file) or (not info.st_size and prefix + name != allow_empty):
                 skip(prefix + name, "빈 파일 또는 크기 초과")
                 continue
             if len(found) >= MAX_FILES or total + info.st_size > MAX_TOTAL:

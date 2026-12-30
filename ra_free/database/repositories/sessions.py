@@ -1,16 +1,10 @@
 from functools import lru_cache
-from sqlalchemy import bindparam, func, select, update
+from sqlalchemy import text, bindparam, func, select, update
 from sqlalchemy.orm import aliased
-from sqlalchemy.dialects.sqlite import insert
+from ..dialect import insert
 from ..models import AIModel, Conversation, Message, Provider
 from .memories import room_id
 from .messages import pairs
-
-
-TOUCH = (insert(Conversation.__table__)
-         .values(model_id=bindparam("model"), title=bindparam("name"), project_id=bindparam("project"))
-         .on_conflict_do_update(set_={"updated_at": func.current_timestamp()})
-         .returning(Conversation.id))
 
 
 # 이어서 쓸 대화방이 있으면 시각만 갱신하고 없으면 새로 만들어 ID를 반환한다.
@@ -21,8 +15,10 @@ def touch(db, scope, model_id, project_id=None):
         db.execute(update(Conversation).where(Conversation.id == room)
                    .values(updated_at=func.current_timestamp()))
         return room
-    params = dict(model=model_id, name=title, project=project_id)
-    return db.connection().execute(TOUCH, params).scalar_one()
+    stmt = insert(db, Conversation.__table__).values(model_id=model_id, title=title, project_id=project_id)
+    stmt = stmt.on_conflict_do_update(index_elements=[Conversation.model_id, Conversation.title,
+        text("coalesce(project_id,0)")], set_={"updated_at":func.current_timestamp()})
+    return db.connection().execute(stmt.returning(Conversation.id)).scalar_one()
 
 
 # 페이지 단위로 집계한 뒤 마지막 답변에 사용한 모델과 제공자만 조인한다.

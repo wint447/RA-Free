@@ -3,6 +3,7 @@ from time import monotonic
 from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 from .. import db_engine
+from ..dialect import write_lock
 from ..models import GenerationRun
 from ...diagnostics import event
 
@@ -55,7 +56,7 @@ class Run:
         with Session(self.engine) as db, db.begin():
             if check:
                 # 다른 창이 같은 잔액을 동시에 쓰지 못하도록 읽기 전에 쓰기 잠금을 얻는다.
-                db.execute(text("BEGIN IMMEDIATE"))
+                write_lock(db.connection())
                 check(db)
             db.add(GenerationRun(request_id=rid, owner_pid=os.getpid(), provider=scope[0],
                                  model=scope[1], session=scope[2], project_id=project_id,

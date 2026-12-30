@@ -108,6 +108,9 @@ def run_stream(args):
                     print(item["content"], end="", flush=True)
                 elif item["type"] == "TOOL":
                     print(f"[도구] {item['label']}: {item['detail']}", file=sys.stderr)
+                    if item.get("diff"):
+                        print(item["diff"], file=sys.stderr)
+                        print(f"[변경안 #{item['preview_id']}]", file=sys.stderr)
                 elif item["type"] == "USAGE" and "cost" in item:
                     print()
                     print_usage(item["input_tokens"], item["output_tokens"], item["cost"])

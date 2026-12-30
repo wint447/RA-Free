@@ -58,6 +58,7 @@ class Registry:
     def active(self, path, project_id=None):
         enabled, disabled = load(path)
         return [tool for tool in self.tools.values() if enabled and tool.name not in disabled
+                and (tool.name != "preview_edit" or "read_file" not in disabled)
                 and (tool.access != "read" or project_id is not None)]
 
     # 도구 목록과 권한, 사용 여부를 반환한다.

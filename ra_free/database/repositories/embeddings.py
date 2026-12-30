@@ -3,19 +3,21 @@ from hashlib import sha256
 from struct import unpack
 
 from sqlalchemy import select
-from sqlalchemy.dialects.sqlite import insert
+from ..dialect import insert, write_lock
 
 from .. import db_engine
 from ..models import ChunkEmbedding as E, FileChunk as C, ProjectFile as F
 
 
-def inputs(path, project, spec, *, cached=False):
+def inputs(path, project, spec, *, cached=False, only=None):
     """경로와 본문이 모두 일치하는 캐시만 사용한다."""
     columns = [C.id, F.path, C.content, E.model, E.digest, E.dimensions, E.input_hash]
     if cached:
         columns.append(E.vector)
     stmt = (select(*columns).select_from(C).join(F, F.id == C.file_id)
             .outerjoin(E, E.chunk_id == C.id).where(F.project_id == project).order_by(C.id))
+    if only is not None:
+        stmt = stmt.where(F.path == only)
     with db_engine(path).connect() as db:
         rows = db.execute(stmt).all()
     for row in rows:
@@ -31,7 +33,7 @@ def inputs(path, project, spec, *, cached=False):
 def save_batch(path, project, spec, batch, blobs):
     """추론 중 재색인으로 조각 ID가 재사용되면 오래된 결과를 저장하지 않는다."""
     with db_engine(path).begin() as db:
-        db.exec_driver_sql("BEGIN IMMEDIATE")
+        write_lock(db)
         stmt = (select(C.id, F.path, C.content).join(F, C.file_id == F.id)
                 .where(F.project_id == project, C.id.in_([item[0] for item in batch])))
         current = {row.id: row.path + "\n" + row.content for row in db.execute(stmt)}
@@ -40,7 +42,7 @@ def save_batch(path, project, spec, batch, blobs):
                 raise RuntimeError("색인이 변경되었습니다. 다시 실행하세요.")
             values = dict(model=spec[0], digest=spec[1], dimensions=spec[2],
                           input_hash=fingerprint, vector=blob)
-            db.execute(insert(E).values(chunk_id=key, **values).on_conflict_do_update(
+            db.execute(insert(db, E).values(chunk_id=key, **values).on_conflict_do_update(
                 index_elements=[E.chunk_id], set_=values))
 
 

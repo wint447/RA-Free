@@ -55,6 +55,9 @@ public class Reply {
     public Estimate estimate;
     public Spending cost;
     public ToolList tools;
+    public string message;
+    public bool unchanged;
+    public string target, encoding, approval, diff;
     public int project_id, files, updated, removed;
     public bool truncated;
     public string[] failures;
@@ -62,8 +65,11 @@ public class Reply {
 
 // Python 브리지가 한 줄씩 보내는 스트리밍 이벤트
 public class Packet {
-    public string type, request_id, content, finish_reason, code, message, model, name, label, status, detail;
+    public string type, request_id, content, finish_reason, code, message, model, name, label, status, detail, diff;
     public Source[] sources;
+    public long preview_id;
+    public string proposal, approval, state, target, encoding;
+    public long exit_code;
     public int done, total;
     public int? gpu;
     public double? cost;
@@ -125,6 +131,14 @@ class Worker {
         var bytes=Encoding.UTF8.GetBytes(new JavaScriptSerializer { MaxJsonLength=32000000 }.Serialize(value)+"\n");
         process.StandardInput.BaseStream.Write(bytes,0,bytes.Length);
         process.StandardInput.BaseStream.Flush();
+    }
+
+    // 승인 응답은 검토 내용을 표시한 동일한 작업 프로세스에만 보낸다.
+    public void Respond(string nonce, bool accepted) {
+        lock (gate) {
+            if (!cancelled && !finished)
+                Write(new { action="approve_command", approval=nonce, approved=accepted });
+        }
     }
 
     // 중지를 먼저 요청하고 제한 시간 안에 끝나지 않은 해당 자식만 강제 종료한다.
@@ -471,6 +485,78 @@ class Chat : Form {
         return null;
     }
 
+    // 변경할 내용은 앱을 종료하거나 적용하면 버린다. 모델의 답변 문자열은 명령으로 해석하지 않는다.
+    readonly Dictionary<long,string> proposals=new Dictionary<long,string>();
+    bool savingEdit;
+
+    async Task ApplyPreview(string value, bool restore=false) {
+        long id=0;
+        string proposal=null;
+        bool list=restore && value=="";
+        bool verify=false;
+        if (project==0 || (!list && (!long.TryParse(value,out id) || id<1)) || (!restore && !proposals.TryGetValue(id,out proposal))) {
+            if (restore) { log.Write("프로젝트를 선택하고 /undo 또는 /undo 번호를 입력하세요.\n\n",Wait,true); return; }
+            log.Write("프로젝트를 선택하고 현재 실행 중 만든 변경안 번호를 입력하세요. 예) /apply 23\n\n",Wait,true);
+            return;
+        }
+        int selected=project;
+        busy=true;
+        SetControls();
+        status.Text="변경안과 원본 확인 중…";
+        try {
+            if (list) {
+                var history=await Task.Run(()=>Call(new { action="recent_edits", project_id=selected }));
+                if (closing || project!=selected) return;
+                if (history.error!=null) throw new Exception(history.error);
+                log.Write("[복원 후보 · 최근 30건]  /undo 번호로 검토\n"+history.message+"\n\n",Muted,true);
+                return;
+            }
+            var review=await Task.Run(()=>Call(new { action=restore ? "review_restore" : "review_edit", project_id=selected, preview_id=id, proposal }));
+            if (closing || selected!=project) return;
+            if (review.error!=null) throw new Exception(review.error);
+            if (String.IsNullOrEmpty(review.approval) || String.IsNullOrEmpty(review.diff) || String.IsNullOrEmpty(review.target))
+                throw new Exception("변경안을 확인할 수 없습니다.");
+            using (var dialog=new EditConfirm(id,review,restore)) {
+                if (dialog.ShowDialog(this)!=DialogResult.OK) {
+                    log.Write("[취소] 파일을 변경하지 않았습니다.\n\n",Muted,true);
+                    return;
+                }
+                verify=dialog.VerifyAfter;
+            }
+            if (closing || selected!=project) return;
+            savingEdit=true;
+            status.Text=restore ? "백업 검증 및 복원, 재색인 중…" : "원본 재검사 및 저장, 재색인 중…";
+            var result=await Task.Run(()=>Call(new { action=restore ? "apply_restore" : "apply_edit", project_id=selected, preview_id=id,
+                                                    proposal, approval=review.approval, approved=true }));
+            if (result.error!=null) throw new Exception(result.error);
+            proposals.Remove(id);
+            log.Write("[변경안 #"+id+"] "+result.message+(restore ? "" : "\n복원 검토  /undo "+id)+"\n\n",Good,true);
+        } catch (Exception ex) {
+            verify=false;
+            if (!closing) log.Write("[변경안 확인 필요] "+ex.Message+"\n\n",Bad,true);
+        } finally {
+            savingEdit=busy=false;
+            if (!closing) { status.Text="대기 중"; SetControls(); input.Focus(); }
+        }
+        if (verify && !closing && project==selected) await VerifyProject("test");
+    }
+
+    // 미리보기 번호만 전달한다. 기준 해시와 실제 경로는 DB에서 확인한다.
+    async Task CheckPreview(string value) {
+        long id;
+        if (project==0 || !long.TryParse(value,out id) || id<=0) {
+            log.Write("프로젝트를 선택하고 /check 변경안번호 를 입력하세요.\n\n",Wait,true);
+            return;
+        }
+        int selected=project;
+        try {
+            var data=await Task.Run(()=>Call(new { action="check_preview", project_id=selected, preview_id=id }));
+            if (closing || project!=selected) return;
+            if (data.error!=null) throw new Exception(data.error);
+            log.Write("[변경안 #"+id+(data.unchanged ? " 일치] " : " 검증 실패] ")+data.message+"\n\n",data.unchanged ? Good : Bad,true);
+        } catch (Exception ex) { if (!closing) log.Write("[원본 검사 실패] "+ex.Message+"\n\n",Bad,true); }
+    }
+
     // 도구 목록을 표시하거나 전체 또는 하나의 사용 여부를 바꾼다.
     async Task ToolCommand(string value) {
         var parts=value.Split(new[]{' ','\t'},StringSplitOptions.RemoveEmptyEntries);
@@ -584,20 +670,131 @@ class Chat : Form {
         await ChangeLimit(parts.Length==1 ? (object)new { action="limits", context } : new { action="limits", context, output },true);
     }
 
+    string lastFailure;
+    int failureProject;
+
+    // 명령 실행 결과는 채팅 이력에 저장하지 않고 실패 분석은 로컬 모델로만 요청한다.
+    async Task VerifyProject(string kind, bool diagnose=false) {
+        if (project==0) { log.Write("프로젝트를 먼저 선택하세요.\n\n",Wait,true); return; }
+        if (!diagnose && kind!="test" && kind!="pytest" && kind!="check" && kind!="build" && kind!="desktop") {
+            log.Write("/run test    unittest 실행\n/run pytest    pytest 실행\n/run check    Python 문법 검사\n/run build    Python 휠 빌드\n/run desktop    RA-Free Windows 앱 빌드\n\n",Muted,true);
+            return;
+        }
+        if (diagnose && (failureProject!=project || String.IsNullOrEmpty(lastFailure))) {
+            log.Write("이 프로젝트에서 분석할 실패 결과가 없습니다.\n\n",Wait,true);
+            return;
+        }
+        var worker=active=new Worker();
+        SetControls();
+        status.Text=diagnose ? "로컬 분석 준비 중…" : "실행 정보 확인 중…";
+        try {
+            object request=diagnose ? (object)new { action="diagnose", project_id=project, content=lastFailure }
+                                    : new { action="command", project_id=project, kind };
+            await worker.Run(request, item=>{
+                if (closing) return;
+                switch (item.type) {
+                    case "COMMAND_REVIEW":
+                        if (diagnose || String.IsNullOrEmpty(item.approval)) throw new InvalidDataException();
+                        var choice=MessageBox.Show(this,item.message+"\n\n이 명령을 실행하시겠습니까?",
+                            "프로젝트 검증 · "+kind,MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2);
+                        worker.Respond(item.approval,choice==DialogResult.Yes);
+                        break;
+                    case "START":
+                        status.Text=diagnose ? "로컬 오류 분석 중…" : "검증 실행 중 · 최대 120초";
+                        if (diagnose) log.Write("[로컬 분석 · "+item.model+"]\n",Muted,true);
+                        else { lastFailure=null; log.Write("[실행] /run "+kind+"\n",Muted,true); }
+                        break;
+                    case "DELTA": log.Write(item.content,Ink,true); break;
+                    case "COMPLETED":
+                        if (diagnose) { log.Write("\n\n",Muted,true); break; }
+                        bool passed=item.state=="passed" && item.exit_code==0;
+                        string verdict=passed ? "성공" : item.state=="timeout" ? "시간 초과" :
+                            item.state=="output_limit" ? "출력 제한 초과" : item.state=="no_tests" ? "실행된 테스트 없음" : "실패";
+                        string summary=kind+" · "+verdict+" · 종료 코드 "+item.exit_code+" · "+item.elapsed_ms+" ms";
+                        if (!String.IsNullOrEmpty(item.content)) log.Write(item.content.TrimEnd()+"\n",Ink,true);
+                        if (!passed) {
+                            failureProject=project;
+                            lastFailure=summary+"\n"+item.content;
+                        }
+                        log.Write("["+summary+"]"+(passed ? "" : "\n/diagnose 로 마지막 실패를 로컬 모델로 분석")+"\n\n",passed ? Good : Bad,true);
+                        break;
+                    case "CANCELLED": log.Write("[취소] 작업을 중지했습니다.\n\n",Wait,true); break;
+                    case "ERROR": log.Write("[오류] "+item.message+"\n\n",Bad,true); break;
+                }
+            });
+        } catch (Exception ex) {
+            if (!closing) log.Write(worker.Forced ? "[강제 중지]\n\n" : "[검증 통신 오류] "+Report(ex)+"\n\n",Bad,true);
+        } finally {
+            active=null;
+            if (!closing) { status.Text="대기 중"; SetControls(); input.Focus(); }
+        }
+    }
+
+    // 작업 전체를 같은 브리지에 유지한다. 승인마다 새로 받은 번호만 돌려준다.
+    async Task AgentCommand(string name, string value) {
+        long id=0;
+        if (project==0 || provider!="ollama") {
+            log.Write("프로젝트와 로컬 모델을 선택하세요.\n\n",Wait,true);
+            return;
+        }
+        if ((name=="/resume" && (!long.TryParse(value,out id) || id<=0)) ||
+            ((name=="/plan" || name=="/agent") && value=="")) {
+            log.Write("사용법  /plan 목표  ·  /agent 파일명 줄번호 목표  ·  /tasks  ·  /resume 번호\n\n",Wait,true);
+            return;
+        }
+        var worker=active=new Worker();
+        SetControls();
+        status.Text="작업 준비 중…";
+        try {
+            await worker.Run(new { action="agent", mode=name.Substring(1), project_id=project,
+                session=rooms.Text.Trim(), goal=value, resume=id }, item=>{
+                if (closing) return;
+                if (item.type=="TASK") {
+                    status.Text=item.state ?? "작업 목록";
+                    log.Write(item.message+"\n",item.state=="FAILED" || item.state=="PARTIAL" ? Bad : Ink,true);
+                } else if (item.type=="AGENT_REVIEW") {
+                    bool ok=false;
+                    if (item.name=="EDIT") {
+                        var review=new Reply { target=item.target, encoding=item.encoding, diff=item.diff };
+                        using (var dialog=new EditConfirm(item.preview_id,review,false,true))
+                            ok=dialog.ShowDialog(this)==DialogResult.OK;
+                    } else if (item.name=="PLAN" || item.name=="COMMAND") {
+                        ok=MessageBox.Show(this,item.message,item.name=="PLAN" ? "계획 확인" : "검증 명령 실행",
+                            MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes;
+                    }
+                    worker.Respond(item.approval,ok);
+                } else if (item.type=="CANCELLED") log.Write("[작업 중지]\n\n",Wait,true);
+                else if (item.type=="ERROR") log.Write("[작업 오류] "+item.message+"\n\n",Bad,true);
+                else if (item.type=="COMPLETED") log.Write("\n",Muted,true);
+            });
+        } catch (Exception ex) {
+            if (!closing) log.Write("작업 연결 종료 · /tasks로 상태 확인 "+Report(ex)+"\n",Bad,true);
+        } finally {
+            active=null;
+            if (!closing) { SetControls(); status.Text="대기 중"; input.Focus(); }
+        }
+    }
+
     // 정해진 명령만 처리하고 나머지는 / 로 시작해도 질문으로 보낸다. 명령은 저장하지 않는다.
     async Task Submit() {
         if (busy || active!=null || closing) return;
         string text=input.Text.Trim();
         var parts=text.Split(new[]{' ','\t'},2,StringSplitOptions.RemoveEmptyEntries);
         string name=parts.Length==0 || text.Contains("\n") ? "" : parts[0].ToLowerInvariant();
-        if (name!="/model" && name!="/models" && name!="/limit" && name!="/cost" && name!="/budget" && name!="/tools" && name!="/help") { await Run(true); return; }
+        if (name!="/agent" && name!="/plan" && name!="/tasks" && name!="/resume" && name!="/run" && name!="/diagnose" && name!="/model" && name!="/models" && name!="/limit" && name!="/cost" && name!="/budget" && name!="/undo" && name!="/apply" && name!="/check" && name!="/tools" && name!="/help") { await Run(true); return; }
         string value=parts.Length>1 ? parts[1].Trim() : "";
         input.Clear();
         log.Write("> "+text+"\n",Muted,true);
         if (name=="/help") log.Write("  /model              모델 목록 보기\n  /model 번호·이름    모델 변경\n"
-            +"  /model reset        .env 기본 모델로 되돌리기\n  /limit              토큰 한도 보기\n  /limit 8192 1024    전체·답변 한도 변경 (reset: 기본값)\n  /cost               외부 AI 사용량과 추정 비용 보기\n  /budget 5           외부 AI 월 예산을 5달러로 제한 (off: 해제)\n  /tools              모델이 쓰는 도구 보기 (on, off, off 이름)\n  대화 이력은 최근 100회까지 표시합니다.\n\n",Muted,true);
+            +"  /model reset        .env 기본 모델로 되돌리기\n  /limit              토큰 한도 보기\n  /limit 8192 1024    전체·답변 한도 변경 (reset: 기본값)\n  /cost               외부 AI 사용량과 추정 비용 보기\n  /budget 5           외부 AI 월 예산을 5달러로 제한 (off: 해제)\n  /plan 목표         읽기 전용 계획\n  /agent 목표        계획·승인·수정·검증\n  /tasks             프로젝트 작업 조회\n  /resume 번호       중단 작업 확인 및 재개\n  /run               테스트·검사·빌드 명령 목록\n  /diagnose          최근 실패를 로컬 모델로 분석\n  /undo [번호]        복원 목록 또는 지정한 변경안 복원 검토\n  /apply 번호         변경안 검토 후 승인하면 저장\n  /check 번호         변경안의 원본 변경 여부 검사\n  /tools              모델이 쓰는 도구 보기 (on, off, off 이름)\n  대화 이력은 최근 100회까지 표시합니다.\n\n",Muted,true);
         else if (name=="/cost") await ShowCost(new { action="cost" });
         else if (name=="/budget") await BudgetCommand(value);
+        else if (name=="/agent" || name=="/plan" || name=="/tasks" || name=="/resume") await AgentCommand(name,value);
+        else if (name=="/run") await VerifyProject(value.ToLowerInvariant());
+        else if (name=="/diagnose") await VerifyProject("",true);
+        else if (name=="/undo") await ApplyPreview(value,true);
+        else if (name=="/apply") await ApplyPreview(value);
+        else if (name=="/check") await CheckPreview(value);
         else if (name=="/tools") await ToolCommand(value);
         else if (name=="/limit" && provider!="ollama") log.Write("/limit는 로컬 모델에서 사용할 수 있습니다.\n\n",Wait,true);
         else if (name=="/limit") await LimitCommand(value);
@@ -800,6 +997,13 @@ class Chat : Form {
                     case "TOOL":
                         // 도구 결과는 답변과 구분되는 색으로 한 줄씩 보여준다.
                         log.Write((answer.Length>0 && !answer.ToString().EndsWith("\n") ? "\n" : "")+"[도구] "+item.label+"  "+item.detail+"\n",item.status=="ok" ? Muted : Wait,false);
+                        if (!String.IsNullOrEmpty(item.diff))
+                            foreach (string line in item.diff.Split('\n'))
+                                log.Write(line+"\n",line.StartsWith("+") ? Good : line.StartsWith("-") ? Bad : Muted,false);
+                        if (item.preview_id>0 && item.proposal!=null && item.status=="ok") {
+                            proposals[item.preview_id]=item.proposal;
+                            log.Write("변경안 #"+item.preview_id+"  ·  원본 검사 /check "+item.preview_id+"  ·  검토 및 저장 /apply "+item.preview_id+"\n",Muted,false);
+                        }
                         if (item.sources!=null) sources=item.sources;
                         phase="도구 결과로 답변 작성 중…";
                         break;
@@ -881,6 +1085,7 @@ class Chat : Form {
 
     // 창을 닫으면 자신의 자식 프로세스만 정리하고 저장 중인 답변은 잠시 기다린다.
     protected override async void OnFormClosing(FormClosingEventArgs e) {
+        if (savingEdit && e.CloseReason==CloseReason.UserClosing) { e.Cancel=true; return; }
         base.OnFormClosing(e);
         if (e.Cancel || closing) return;
         closing=true;
@@ -1052,9 +1257,13 @@ class Chat : Form {
         Application.SetCompatibleTextRenderingDefault(false);
         if (args.Length==1 && args[0]=="--check") {
             try {
+                using (var undo=new EditConfirm(1,new Reply { target="sample.txt", encoding="백업 원본 그대로", diff="@@ -1 +1 @@\n-after\n+before" },true))
+                using (var edit=new EditConfirm(1,new Reply { target="sample.txt", encoding="utf-8", diff="@@ -1 +1 @@\n-before\n+after" }))
                 using (new ExternalConfirm(new Estimate { model="check", content="" })) using (var form=new Chat()) using (var manager=new ProjectManager(1,"check","default")) {
                     var data=Call(new { action="load", session="default" });
-                    return data.error==null && data.rows!=null && form.Controls.Count>0 && manager.CheckView() ? 0 : 1;
+                    return data.error==null && data.rows!=null && form.Controls.Count>0 && manager.CheckView()
+                        && undo.Text.Contains("복원") && undo.ActiveControl==undo.CancelButton && undo.AcceptButton==null
+                        && edit.CancelButton!=null && edit.ActiveControl==edit.CancelButton && edit.AcceptButton==null ? 0 : 1;
                 }
             } catch { return 2; }
         }

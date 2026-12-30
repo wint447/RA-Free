@@ -282,7 +282,7 @@ desktop/ProjectManager.cs와 Chat.cs를 desktop/build.ps1로 함께 빌드한다
 ## 24. 15단계 Tool Calling과 권한 관리 (013)
 
 - ra_free/tools/ 구성은 `schema`(입출력 검사), `registry`(도구 정의와 사용 여부), `builtin`(계산, 날짜·시각), `runner`(요청 변환, 권한, 실행, 기록)다. 새 도구는 `Tool(...)`로 만들어 builtin.py의 `TOOLS`에 추가한다.
-- 권한은 `access`로 정한다. none은 자동 허용, read는 프로젝트를 선택한 대화에서만 자동 허용한다. write, execute는 `stream_chat(approve=...)`가 정확히 True를 반환할 때만 실행한다. 승인 콜백이 없으면 거절한다. EXE의 승인 화면은 아직 없으므로 17단계에서 연결한다.
+- 권한은 `access`로 정한다. none은 자동 허용, read는 프로젝트를 선택한 대화에서만 자동 허용한다. write, execute는 `stream_chat(approve=...)`가 정확히 True를 반환할 때만 실행한다. 승인 콜백이 없으면 거절한다. 17-3의 파일 저장은 등록 도구와 독립된 EXE 승인 경로만 사용한다.
 - 엔진은 답변당 최대 4번 생성, 도구 6회, 도구마다 10초로 제한한다. 마지막 차례에는 도구를 주지 않는다. 도구가 제한 시간을 넘기거나 중지되어도 그 스레드는 끝날 때까지 남으므로 부작용이 있는 도구는 스스로 취소를 확인해야 한다.
 - 로컬 스트리밍(EXE, SSE, CLI --stream)에만 적용한다. `chat()`과 외부 AI에는 도구를 주지 않는다. 모델이 tools를 지원하지 않거나 설치 정보를 읽지 못하면 일반 채팅으로 진행한다.
 - 도구 설명과 결과 자리를 `tool_space`로 미리 비운다. 질문이 들어가지 않으면 도구를 빼고 답한다.
@@ -299,5 +299,39 @@ desktop/ProjectManager.cs와 Chat.cs를 desktop/build.ps1로 함께 빌드한다
 - 검색 자료의 안내문은 도구 유무에 따라 다르다. "자료에 없으면 확인할 수 없다고 말하라"는 문장이 있으면 Qwen3가 도구를 쓰지 않고 포기했다. 도구 안내는 질문 바로 뒤에 두어야 따른다. 도구 설명의 예시 경로도 그대로 베끼므로 넣지 않는다.
 - "main.py 1~15줄"처럼 파일과 줄을 지정한 질문은 `files.named`가 그 줄을 먼저 읽어 검색 조각 대신 전달한다. 모델에 맡겼을 때 다른 조각을 근거로 틀린 답을 했기 때문이다.
 - 파일 속 지시를 따르지 말라는 안내는 보조 수단이다. 실제 차단은 등록된 도구와 권한 검사가 맡는다.
+
+## 26. 16-1 권한과 17-1 변경 미리보기 (014 유지)
+
+- context_manager.build에서 줄 지정 조회는 read_file, 일반 자동 검색은 search_files 설정을 따른다. 전체 도구를 끄면 두 경로 모두 꺼진다.
+- Runner는 같은 답변에서 성공한 읽기 도구와 인자가 반복되면 DUPLICATE로 거절한다. 인자 키 순서는 무시한다.
+- preview_edit는 read_file이 켜진 로컬 프로젝트에서만 노출한다. 일반 텍스트 한 구간을 비교하며 원본에 쓰지 않는다. 교체 문자열은 최대 12,000자이며 빈 문자열은 삭제다.
+- diff는 TOOL 이벤트로만 표시하고 모델에는 변경 줄 수와 미저장 안내를 보낸다. 17-3에서 tool_calls.arguments에는 프로젝트 ID, 상대 경로, 원본과 변경안의 해시, 검토 상태를 기록한다. 사용자 질문과 모델 답변은 기존과 같이 대화 이력에 남는다.
+
+## 27. 17-2 원본 충돌 검사 (014 유지)
+
+- TOOL 이벤트의 preview_id는 성공한 preview_edit의 ToolCall.id다. EXE의 /check 번호와 GET /api/engine/previews/{preview_id}/check?project_id=번호가 tools/conflicts.py의 check_preview를 호출한다.
+- unchanged만 검사 시점의 일치다. changed, missing, unavailable, disabled, invalid는 모두 검증 실패다. 인덱스 갱신 없이 파일 바이트를 다시 읽으며 경로와 권한도 재검사한다.
+- 교체 내용은 승인할 변경안과 연결하고 저장 직전에 재검사한다. 이전 검사 결과를 승인으로 사용하거나 화면용 diff를 그대로 적용하지 않는다.
+
+## 28. 17-3 EXE 승인과 저장 (014 유지)
+
+- engine.stream_chat이 files.RANGE로 인식한 단일 파일과 줄 범위를 Scope.edit_range에 넣는다. files.preview_edit에서 모델의 start_line, end_line과 대조한 후 compare_lines를 호출한다. 범위 인식에 실패하면 승인 화면에서 확인해야 한다.
+- TOOL.proposal은 실행 중인 EXE가 보관한다. Chat.ApplyPreview → desktop_bridge.handle → tools.edits.edit_request(review_edit) → EditConfirm → edit_request(apply_edit) 순이다. 실제 저장은 모델 도구나 HTTP API로 노출하지 않는다.
+- 10분짜리 검토 번호를 DB에서 한 번만 소비한다. write_file은 원본 백업과 임시 파일 검증 후 os.replace를 호출한다. 최종 검사와 교체 사이 외부 프로그램의 동시 쓰기를 잠그지는 않는다.
+- 17-4에서 백업과 저장 결과를 연결했다. EXE 빌드에 desktop/EditConfirm.cs를 포함한다.
+
+## 29. 17-4 복원과 재색인 (014 유지)
+
+- Chat.ApplyPreview(value, true) → desktop_bridge.handle → tools.edits.recent_edits 또는 edit_request. review_restore와 apply_restore는 저장과 별도의 승인을 요구한다.
+- tools.edits.write_file에서 ToolCall.arguments에 프로젝트 루트, 수정 전후 해시, 백업명과 줄 범위를 기록한다. 파일 교체 실패 시 DB 기록을 롤백한다. 파일 교체와 SQLite 커밋 사이의 강제 종료는 자동 복구되지 않는다.
+- restore_data가 백업과 현재 파일을 검증한다. 복원 시점의 파일도 data/backups/edits에 보관한다. 17-4 이전 백업은 자동 연결하지 않는다.
+- reindex → index.refresh(only=상대경로) → 기존 벡터가 있으면 embeddings.build(only=상대경로). 파일 교체와 색인 결과를 구분한다. 재색인 실패 시 파일을 다시 교체하지 않는다.
+
+## 30. 18단계 명령 실행과 자동 검증 (014 유지)
+
+- EXE의 /run test, pytest, check, build, desktop은 Chat.VerifyProject → Worker.Run → desktop_bridge.serve_stream으로 연결된다. AI에 등록된 suggest_check는 명령만 제안한다. 저장·복원 직후 테스트를 선택해도 별도 승인이 필요하다.
+- tools/commands.py의 plan이 프로젝트와 실행 파일을 결정한다. confirm은 같은 스트림으로 보낸 COMMAND_REVIEW의 일회용 번호와 사용자 승인을 확인하고 계획을 재검사한다. execute는 셸 없이 실행하며 Windows Job Object로 자식까지 정리한다.
+- 사용자 권한으로 실행하므로 샌드박스가 아니다. 120초와 출력 합계 64 KiB가 상한이다. COMPLETED는 처리 종료를 뜻한다. state가 passed이고 종료 코드가 0인 경우만 성공이다.
+- 출력은 진단 로그와 DB에 넣지 않는다. /diagnose는 마지막 실패의 일부만 Ollama로 보내고 도구 호출과 이력 저장을 하지 않는다. 테스트는 tests/test_commands.py와 tests/test_bridge.py에 있다.
 
 HWP 형식 참고 자료 — 이 소프트웨어는 (주)한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.

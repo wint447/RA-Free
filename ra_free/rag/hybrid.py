@@ -81,7 +81,8 @@ def search(path, project, question, *, mode="hybrid", limit=LIMIT):
                 event("rag.vector_unavailable", exc=exc)
     # 추론을 마친 뒤 동일한 SQLite 스냅샷에서 두 순위를 읽는다.
     with engine.connect() as db:
-        db.exec_driver_sql("BEGIN")
+        if db.dialect.name == "sqlite":
+            db.exec_driver_sql("BEGIN")
         lexical = lookup(db, project, question, limit)
         dense = semantic(db, project, *query, limit) if query else []
     return fuse(lexical, dense, limit)

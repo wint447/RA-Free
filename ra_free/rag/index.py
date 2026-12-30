@@ -6,6 +6,7 @@ from pathlib import Path
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..database.dialect import execute, write_lock
 from ..database import db_engine, repository
 from ..database.models import FileChunk, Project, ProjectFile
 from ..diagnostics import trace
@@ -57,13 +58,13 @@ def project_root(path, project_id):
 # 파일 하나의 조각과 검색어를 함께 삭제한다.
 def remove(db, project_id, file):
     args = (project_id, file)
-    db.exec_driver_sql("""DELETE FROM chunk_search WHERE rowid IN (SELECT c.id FROM file_chunks c
+    execute(db, """DELETE FROM chunk_search WHERE rowid IN (SELECT c.id FROM file_chunks c
         JOIN project_files f ON f.id=c.file_id WHERE f.project_id=? AND f.path=?)""", args)
-    db.exec_driver_sql("DELETE FROM project_files WHERE project_id=? AND path=?", args)
+    execute(db, "DELETE FROM project_files WHERE project_id=? AND path=?", args)
 
 
 # 추가·변경·삭제된 파일만 한 트랜잭션으로 반영하고 처리 결과를 반환한다.
-def refresh(path, project_id, *, progress=None, check=None, excluded=None, retry_documents=False):
+def refresh(path, project_id, *, progress=None, check=None, excluded=None, retry_documents=False, only=None):
     root = project_root(path, project_id)
     if not root.is_dir():
         raise ValueError("프로젝트 폴더를 찾을 수 없습니다. 이동하거나 삭제했는지 확인하세요.")
@@ -74,8 +75,13 @@ def refresh(path, project_id, *, progress=None, check=None, excluded=None, retry
     with db_engine(path).connect() as db:
         known = dict(db.execute(select(ProjectFile.path, ProjectFile.sha256)
                                 .where(ProjectFile.project_id == project_id)).all())
-        previous = {r.path: (r.sha256, r.reason) for r in db.exec_driver_sql(
+        previous = {r.path: (r.sha256, r.reason) for r in execute(db,
             "SELECT path,sha256,reason FROM document_skips WHERE project_id=?", (project_id,))}
+    # 단일 파일 갱신에서는 다른 파일의 삭제 및 문서 건너뛰기 상태를 건드리지 않는다.
+    if only is not None:
+        found = [entry for entry in found if entry.path == only]
+        known = {only: known[only]} if only in known else {}
+        previous = {only: previous[only]} if only in previous else {}
     skipped = previous.copy() if truncated or failures else {}
     # 탐색이 불완전하면 보이지 않은 파일의 삭제 판정을 다음으로 미룬다.
     gone = set() if truncated or failures else known.keys() - {e.path for e in found}
@@ -127,27 +133,27 @@ def refresh(path, project_id, *, progress=None, check=None, excluded=None, retry
     if parsed or gone or previous != skipped:
         with trace("rag.index"):
             with db_engine(path).begin() as db:
-                db.exec_driver_sql("BEGIN IMMEDIATE")
+                write_lock(db)
                 for name in previous.keys() - skipped.keys():
-                    db.exec_driver_sql("DELETE FROM document_skips WHERE project_id=? AND path=?",
+                    execute(db, "DELETE FROM document_skips WHERE project_id=? AND path=?",
                                        (project_id, name))
                 for name, value in skipped.items():
                     if previous.get(name) != value:
-                        db.exec_driver_sql("INSERT OR REPLACE INTO document_skips(project_id,path,sha256,reason)"
-                                           " VALUES(?,?,?,?)", (project_id, name, *value))
+                        execute(db, "INSERT INTO document_skips(project_id,path,sha256,reason)"
+                                           " VALUES(?,?,?,?) ON CONFLICT(project_id,path) DO UPDATE SET sha256=excluded.sha256,reason=excluded.reason", (project_id, name, *value))
                 for file in gone:
                     remove(db, project_id, file)
                 for entry, digest, chunks in parsed:
                     remove(db, project_id, entry.path)
-                    file_id = db.exec_driver_sql(
-                        "INSERT INTO project_files(project_id,path,size,mtime,sha256) VALUES(?,?,?,?,?)",
-                        (project_id, entry.path, entry.size, entry.mtime, digest)).lastrowid
+                    file_id = execute(db,
+                        "INSERT INTO project_files(project_id,path,size,mtime,sha256) VALUES(?,?,?,?,?) RETURNING id",
+                        (project_id, entry.path, entry.size, entry.mtime, digest)).scalar_one()
                     names = index_terms(entry.path)
                     for start, end, body, terms in chunks:
-                        key = db.exec_driver_sql(
-                            "INSERT INTO file_chunks(file_id,start_line,end_line,content) VALUES(?,?,?,?)",
-                            (file_id, start, end, body)).lastrowid
-                        db.exec_driver_sql("INSERT INTO chunk_search(rowid,path,body) VALUES(?,?,?)",
+                        key = execute(db,
+                            "INSERT INTO file_chunks(file_id,start_line,end_line,content) VALUES(?,?,?,?) RETURNING id",
+                            (file_id, start, end, body)).scalar_one()
+                        execute(db, "INSERT INTO chunk_search(rowid,path,body) VALUES(?,?,?)",
                                            (key, names, terms))
     if progress:
         progress(len(found), len(found))
@@ -160,8 +166,8 @@ def refresh(path, project_id, *, progress=None, check=None, excluded=None, retry
 def clear(path, project_id):
     project_root(path, project_id)
     with db_engine(path).begin() as db:
-        db.exec_driver_sql("BEGIN IMMEDIATE")
-        db.exec_driver_sql("""DELETE FROM chunk_search WHERE rowid IN (SELECT c.id FROM file_chunks c
+        write_lock(db)
+        execute(db, """DELETE FROM chunk_search WHERE rowid IN (SELECT c.id FROM file_chunks c
             JOIN project_files f ON f.id=c.file_id WHERE f.project_id=?)""", (project_id,))
-        db.exec_driver_sql("DELETE FROM document_skips WHERE project_id=?", (project_id,))
-        db.exec_driver_sql("DELETE FROM project_files WHERE project_id=?", (project_id,))
+        execute(db, "DELETE FROM document_skips WHERE project_id=?", (project_id,))
+        execute(db, "DELETE FROM project_files WHERE project_id=?", (project_id,))

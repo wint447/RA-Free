@@ -6,7 +6,8 @@ from ..database.models import Project, ModelSettings, AIModel, Provider, Summary
 from ..database.repositories import memories, messages, settings
 from ..memory import recall
 from ..rag.search import attach, find
-from ..tools.files import named
+from ..tools.files import RANGE, named
+from ..tools.registry import load as tool_settings
 from .prompt_manager import compose
 from .compressor import compress
 from .token_manager import Budget, ContextOverflow, EXTERNAL_LIMITS
@@ -75,8 +76,13 @@ def build(path, scope, prompt, project_id=None, task=None, overhead=None, readin
     if local and project_id is not None:
         room = (budget.context - budget.output - budget.estimate(render())) * 3 // 5
         # 파일과 줄을 지정한 질문은 비슷한 조각 대신 그 줄만 근거로 사용한다.
-        found = (named(path, project_id, prompt, room, budget.count)
-                 or find(path, project_id, prompt, rows[-1]["prompt"] if rows else ""))
+        enabled, disabled = tool_settings(path)
+        found = []
+        if enabled and RANGE.search(prompt):
+            if "read_file" not in disabled:
+                found = named(path, project_id, prompt, room, budget.count)
+        elif enabled and "search_files" not in disabled:
+            found = find(path, project_id, prompt, rows[-1]["prompt"] if rows else "")
         question["content"], sources = attach(found, question["content"], room, budget.count, reading)
     # 대화가 길면 요약을 넣을 공간을 먼저 확보한다.
     reserve = 0

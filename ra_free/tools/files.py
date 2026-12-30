@@ -1,4 +1,5 @@
 """선택한 프로젝트 안에서만 동작하는 읽기 전용 파일 도구."""
+from pathlib import Path
 from fnmatch import fnmatch
 from hashlib import sha256
 import json
@@ -15,8 +16,8 @@ from .registry import Tool
 MAX_ENTRIES = 60
 MAX_LINES = 400
 # "main.py 10~20줄", "main.py의 10줄부터 20줄", "main.py 10줄"처럼 파일과 줄을 함께 지정한 표현
-RANGE = re.compile(r"([\w./\\-]+\.[A-Za-z][A-Za-z0-9]{0,9})\s*(?:파일)?\s*의?\s*(\d{1,7})\s*(?:줄\s*)?"
-                   r"(?:(?:~|-|부터|에서)\s*(\d{1,7})\s*)?줄")
+RANGE = re.compile(r"([\w./\\-]+\.[A-Za-z][A-Za-z0-9]{0,9})\s*(?:파일)?\s*(?:의|에서)?\s*(\d{1,7})\s*(?:번\s*째\s*)?(?:줄\s*)?"
+                   r"(?:(?:~|-|부터|에서)\s*(\d{1,7})\s*(?:번\s*째\s*)?)?줄")
 
 
 # 프로젝트 루트와 현재 읽을 수 있는 파일을 매번 다시 확인한다.
@@ -72,12 +73,12 @@ def find_files(args, scope):
 
 
 # 제외 규칙을 통과한 파일만 현재 디스크 내용으로 읽는다. 색인된 이전 내용은 쓰지 않는다.
-def load(scope, wanted):
+def load(scope, wanted, *, exact=False):
     path = relative(wanted)
     root, found, _ = files(scope)
     names = {e.path.lower(): e.path for e in found}
     actual = names.get(path.lower())
-    if actual is None and "/" not in path:
+    if not exact and actual is None and "/" not in path:
         same = [p for low, p in names.items() if low.rpartition("/")[2] == path.lower()]
         if len(same) > 1:
             raise ValueError("같은 이름의 파일이 여러 개입니다: " + ", ".join(same[:5]))
@@ -161,8 +162,59 @@ def search_files(args, scope):
     return dict(results=result, more=len(result) < len(rows))
 
 
+# 기존 파일의 지정 줄만 교체한 단일 비교 블록을 만든다. 디스크에는 쓰지 않는다.
+def preview_edit(args, scope):
+    if scope.edit_range is not None:
+        target, start, end = scope.edit_range
+        if start != args["start_line"] or end != args["end_line"]:
+            raise ValueError(f"질문에 지정한 {target} 범위만 사용하세요. start_line={start}, end_line={end}")
+        # 모델이 선택한 다른 폴더의 동명 파일로 바뀌지 않도록 사용자 경로로만 연다.
+        path, digest, lines = load(scope, target)
+        if relative(args["path"]).casefold() not in (relative(target).casefold(), path.casefold()):
+            raise ValueError(f"질문에 지정한 {target} 파일만 사용하세요.")
+    else:
+        path, digest, lines = load(scope, args["path"])
+    new, diff = compare_lines(path, lines, args)
+    return dict(path=path, sha256=digest, removed=args["end_line"] - args["start_line"] + 1,
+                added=len(new), diff=diff)
+
+
+# 저장 직전에도 같은 규칙으로 교체할 줄과 승인 화면의 비교 내용을 재구성한다.
+def compare_lines(path, lines, args):
+    if Path(path).suffix.lower() in documents.FORMATS:
+        raise ValueError("일반 텍스트 파일만 비교할 수 있습니다.")
+    start, end = args["start_line"], args["end_line"]
+    if not start <= end <= len(lines) or end - start >= 200:
+        raise ValueError("파일 안에서 최대 200줄을 지정하세요.")
+    text = args["replacement"].replace("\r\n", "\n")
+    new = text.removesuffix("\n").split("\n") if text else []
+    old = lines[start - 1:end]
+    # 한 줄 교체에서 모델이 선행 공백을 생략하면 원본의 탭과 공백을 유지한다.
+    if len(old) == len(new) == 1 and new[0] and not new[0][0].isspace():
+        new[0] = old[0][:len(old[0]) - len(old[0].lstrip(" \t"))] + new[0]
+    if old == new:
+        raise ValueError("원본과 같습니다.")
+    if len(new) > 200 or any(ord(c) < 32 and c not in "\n\t" for c in text):
+        raise ValueError("교체할 텍스트와 줄 수를 확인하세요.")
+    if blocked(path, "\n".join(lines[:start-1] + new + lines[end:])):
+        raise ValueError("인증 정보가 포함된 변경안은 표시하지 않습니다.")
+    # 삭제 후 줄 수가 0이면 직전 줄 번호를 사용한다.
+    diff = "\n".join([f"--- a/{path}", f"+++ b/{path}",
+                      f"@@ -{start},{len(old)} +{start if new else start-1},{len(new)} @@",
+                      *("-" + line for line in old), *("+" + line for line in new)])
+    return new, diff
+
+
 TEXT, NUMBER, FLAG = dict(type="string"), dict(type="integer"), dict(type="boolean")
 FILE_TOOLS = (
+    Tool("preview_edit", "변경 미리보기", "기존 파일의 지정 줄을 교체한 Diff를 표시한다. 저장하지 않는다.",
+         dict(type="object", required=["path", "start_line", "end_line", "replacement"], properties=dict(
+             path=dict(type="string", minLength=1, maxLength=300),
+             start_line=dict(type="integer", minimum=1), end_line=dict(type="integer", minimum=1),
+             replacement=dict(type="string", description="줄 번호 없이 원본의 들여쓰기 공백까지 포함한 교체 내용. 빈 문자열은 삭제", maxLength=12000))),
+         dict(type="object", required=["path", "sha256", "removed", "added", "diff"],
+              properties=dict(path=TEXT, sha256=TEXT, removed=NUMBER, added=NUMBER, diff=dict(type="string", maxLength=50000))),
+         preview_edit, lambda a, r: f"{r['path']}  -{r['removed']} +{r['added']}  (저장 안 함)", "read"),
     Tool("find_files", "파일 찾기", "선택한 프로젝트의 폴더 내용을 보거나 파일 이름으로 경로를 찾는다. 파일 내용은 찾지 않는다.",
          dict(type="object", properties=dict(
              folder=dict(type="string", description="볼 폴더. 모르면 생략", maxLength=300),

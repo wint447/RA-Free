@@ -1,5 +1,5 @@
 from typing import Literal
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field, PositiveInt
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -13,6 +13,7 @@ from .ollama_config import preload
 from .pricing import set_budget, summary
 from .diagnostics import ProviderError
 from .tools.builtin import TOOLS
+from .tools.conflicts import check_preview
 
 
 # 모델별 입력과 출력의 합계 한도를 검증한다.
@@ -117,14 +118,15 @@ def router(path):
             return [dict(row) for row in db.execute(stmt).mappings()] 
     # 원문과 대화방 이름은 제외하고 모드별 실행 상태와 성능만 노출한다.
     @routes.get("/runs")
-    def runs(limit: int = Query(20, ge=1, le=200), mode: Literal["normal", "stream"] | None = None):
+    def runs(limit: int = Query(20, ge=1, le=200), mode: Literal["normal", "stream", "agent"] | None = None):
         with store() as db:
             columns = [c for c in GenerationRun.__table__.columns
                        if c.name not in {"partial", "session", "owner_pid"}]
             stmt = select(*columns)
             if mode:
                 stmt = stmt.where(GenerationRun.mode == mode)
-            stmt = stmt.order_by(GenerationRun.created_at.desc(), text("rowid DESC")).limit(limit)
+            tie = GenerationRun.request_id.desc() if db.get_bind().dialect.name == "postgresql" else text("rowid DESC")
+            stmt = stmt.order_by(GenerationRun.created_at.desc(), tie).limit(limit)
             return [dict(row) for row in db.execute(stmt).mappings()]
 
     # 외부 AI의 모델별·날짜별 사용량과 추정 비용, 예산 현황을 반환한다.
@@ -132,7 +134,13 @@ def router(path):
     def costs():
         return summary(path)
 
-    # 등록된 도구와 권한, 사용 여부를 반환한다.
+    # 선택한 프로젝트에서 저장된 원본과 현재 파일을 비교한다.
+    @routes.get("/previews/{preview_id}/check")
+    def compare_preview(preview_id: int, project_id: int, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return check_preview(path, project_id, preview_id)
+
+    # 현재 도구 설정을 조회한다.
     @routes.get("/tools")
     def tools():
         return TOOLS.overview(path)

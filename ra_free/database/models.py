@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+from uuid import uuid4
+from sqlalchemy import JSON, Uuid
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy import (
     CheckConstraint, ForeignKey, ForeignKeyConstraint, Index, Text,
     UniqueConstraint, func, text,
@@ -35,7 +38,7 @@ class Provider(Base):
     __table_args__ = (CheckConstraint("is_local IN (0,1)"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     code: Mapped[str] = mapped_column(unique=True)
-    is_local: Mapped[int]
+    is_local: Mapped[bool]
     models: Mapped[list[AIModel]] = relationship(back_populates="provider")
 
 
@@ -277,3 +280,72 @@ class DocumentSkip(Base):
     path: Mapped[str] = mapped_column(primary_key=True)
     sha256: Mapped[str]
     reason: Mapped[str]
+
+# 한 사용자 목표의 범위, 현재 단계와 낙관적 잠금 버전을 보관한다.
+class AgentTask(Created, Base):
+    __tablename__ = "agent_tasks"
+    __table_args__ = (
+        UniqueConstraint("project_id", "id"),
+        CheckConstraint("mode IN ('agent','plan')"),
+        CheckConstraint("length(trim(goal))>0 AND version>=0 AND active_ms>=0"),
+        CheckConstraint("state IN ('PLANNING','WAIT_PLAN','PROPOSING','WAIT_EDIT','APPLYING',"
+                        "'WAIT_COMMAND','VERIFYING','ANALYZING','INTERRUPTED','BLOCKED','DONE','PARTIAL','CANCELLED','FAILED')"),
+        CheckConstraint("(start_line IS NULL AND end_line IS NULL) OR (target_path IS NOT NULL AND "
+                        "start_line IS NOT NULL AND end_line IS NOT NULL AND start_line>0 AND end_line>=start_line)"),
+        Index("agent_project_history", "project_id", "updated_at", "id"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"))
+    session: Mapped[str]
+    goal: Mapped[str]
+    mode: Mapped[str] = mapped_column(server_default="agent")
+    provider: Mapped[str] = mapped_column(ForeignKey("providers.code"), server_default="ollama")
+    model: Mapped[str]
+    state: Mapped[str] = mapped_column(server_default="PLANNING")
+    version: Mapped[int] = mapped_column(server_default="0")
+    target_path: Mapped[str | None]
+    start_line: Mapped[int | None]
+    end_line: Mapped[int | None]
+    base_hash: Mapped[str | None]
+    plan_json: Mapped[dict] = mapped_column(JSON().with_variant(JSONB, "postgresql"), default=dict)
+    limits_json: Mapped[dict] = mapped_column(JSON().with_variant(JSONB, "postgresql"))
+    active_ms: Mapped[int] = mapped_column(server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.current_timestamp())
+
+
+_active = text("mode='agent' AND state NOT IN ('DONE','PARTIAL','CANCELLED','FAILED')")
+Index("one_active_agent", AgentTask.project_id, unique=True, sqlite_where=_active, postgresql_where=_active)
+
+
+# 작업의 각 전이마다 원문과 승인 번호를 제외한 근거를 기록한다.
+class AgentStep(Base):
+    __tablename__ = "agent_steps"
+    __table_args__ = (
+        UniqueConstraint("task_id", "sequence"),
+        ForeignKeyConstraint(["project_id","task_id"], ["agent_tasks.project_id","agent_tasks.id"]),
+        ForeignKeyConstraint(["project_id","request_id"], ["generation_runs.project_id","generation_runs.request_id"]),
+        ForeignKeyConstraint(["request_id","preview_id"], ["tool_calls.request_id","tool_calls.id"]),
+        CheckConstraint("sequence>0 AND attempt>0"),
+        CheckConstraint("preview_id IS NULL OR request_id IS NOT NULL"),
+        CheckConstraint("verification_state <> 'passed' OR (exit_code IS NOT NULL AND exit_code=0)"),
+        CheckConstraint("state IN ('PENDING','WAITING','RUNNING','COMPLETED','CANCELLED','FAILED','INTERRUPTED','SKIPPED')"),
+        Index("agent_request","request_id","preview_id"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int]
+    task_id: Mapped[int]
+    sequence: Mapped[int]
+    attempt: Mapped[int] = mapped_column(server_default="1")
+    kind: Mapped[str]
+    state: Mapped[str]
+    operation_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), unique=True, default=lambda: str(uuid4()))
+    request_id: Mapped[str | None]
+    preview_id: Mapped[int | None]
+    before_hash: Mapped[str | None]
+    after_hash: Mapped[str | None]
+    command_kind: Mapped[str | None]
+    exit_code: Mapped[int | None]
+    verification_state: Mapped[str | None]
+    error_code: Mapped[str | None]
+    started_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]

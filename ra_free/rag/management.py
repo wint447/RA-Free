@@ -1,6 +1,7 @@
 """데스크톱 프로젝트 관리용 조회와 출처 검증."""
 from hashlib import sha256
 
+from ..database.dialect import execute
 from ..database import db_engine
 from ..database.repositories.memories import room_id
 from . import documents
@@ -18,13 +19,13 @@ def overview(db, project, *, inspect=True):
             raise ValueError("등록한 프로젝트 폴더를 확인하세요.")
         _, truncated = scan(root, failures, excluded=excluded)
     with db_engine(db).connect() as conn:
-        rows = conn.exec_driver_sql("""
+        rows = execute(conn, """
             SELECT f.path, count(c.id) chunks, count(e.chunk_id) vectors
             FROM project_files f LEFT JOIN file_chunks c ON c.file_id=f.id
             LEFT JOIN chunk_embeddings e ON e.chunk_id=c.id
             WHERE f.project_id=? GROUP BY f.id ORDER BY f.path""", (project,)).mappings()
         files = [dict(row) for row in rows]
-        skipped = [f"{r.path} ({r.reason})" for r in conn.exec_driver_sql(
+        skipped = [f"{r.path} ({r.reason})" for r in execute(conn,
             "SELECT path,reason FROM document_skips WHERE project_id=? ORDER BY path", (project,))]
     return dict(root=str(root), entries=files, document_skips=skipped, excluded=excluded, failures=failures, truncated=truncated)
 
@@ -33,7 +34,7 @@ def preview(db, project, session, model, question, position):
     """화면에서 경로를 받지 않고 현재 대화의 저장된 출처만 읽는다."""
     root = project_root(db, project)
     with db_engine(db).connect() as conn:
-        row = conn.exec_driver_sql("""
+        row = execute(conn, """
             SELECT a.path,a.start_line,a.end_line,a.sha256
             FROM answer_sources a JOIN messages m ON m.id=a.message_id
             WHERE m.session_id=? AND m.reply_to=? AND a.position=?""",

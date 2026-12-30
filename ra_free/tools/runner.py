@@ -3,6 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 import json
 from time import monotonic
+from hashlib import sha256
 
 from sqlalchemy import update
 from sqlalchemy.orm import Session
@@ -43,6 +44,7 @@ class Scope:
     check: Callable = lambda: None
     known: tuple = ()
     found: list = field(default_factory=list)
+    edit_range: tuple | None = None
 
     # 읽은 파일의 출처 번호를 정하고 같은 범위는 기존 번호를 다시 쓴다.
     def cite(self, path, start, end, digest, method):
@@ -81,6 +83,7 @@ class Runner:
         self.tools = {tool.name: tool for tool in tools}
         self.scope, self.cancel, self.approve = scope, cancel, approve
         self.count = 0
+        self.completed_reads = set()
 
     # 모델에 알릴 도구 정의를 반환한다.
     def definitions(self):
@@ -110,11 +113,18 @@ class Runner:
         self.count += 1
         tool, started = self.tools.get(call.name), monotonic()
         refused = self.refuse(call, tool)
+        # 성공한 읽기만 요청 단위로 기억한다. 실패한 요청은 다시 시도할 수 있다.
+        fingerprint = None
+        if not refused and tool.access == "read":
+            fingerprint = (call.name, json.dumps(call.arguments, sort_keys=True))
+            if fingerprint in self.completed_reads:
+                refused = "DUPLICATE", "이미 전달한 결과를 사용하세요. 같은 요청은 다시 실행하지 않습니다."
         # 중간에 종료되어도 무엇을 시도했는지 남도록 실행 전에 기록한다.
         key = self.record(call, tool, "DENIED" if refused else "RUNNING", refused[0] if refused else None)
         if refused:
             event("tool.refused", code="TOOL_" + refused[0])
             return self.report(call, tool, "refused", refused[1]), dict(ok=False, error=refused[1])
+        snapshot = None
         status, code = "FAILED", "TOOL_ERROR"
         try:
             evidence = [] if evidence is None else evidence
@@ -127,7 +137,19 @@ class Runner:
             evidence.extend(scope.found)
             status, code = "COMPLETED", None
             note = dict(note=NOTE) if tool.access == "read" else {}
-            return self.report(call, tool, "ok", detail), dict(ok=True, **note, result=result)
+            report = self.report(call, tool, "ok", detail)
+            if fingerprint:
+                self.completed_reads.add(fingerprint)
+            if call.name == "preview_edit":
+                # 원문과 변경안 대신 실제로 비교한 파일의 식별 정보만 저장한다.
+                snapshot = dict(project_id=scope.project_id, path=result["path"], sha256=result.pop("sha256"))
+                # 교체할 코드는 화면 메모리로만 보내고 DB에는 변경안의 해시만 남긴다.
+                proposal = json.dumps({k: call.arguments[k] for k in ("start_line", "end_line", "replacement")},
+                                      ensure_ascii=False, sort_keys=True)
+                snapshot["proposal_hash"] = sha256(proposal.encode()).hexdigest()
+                report.update(diff=result.pop("diff"), preview_id=key, proposal=proposal)
+                note = dict(note="변경안만 표시했습니다. 파일은 저장되지 않았습니다.")
+            return report, dict(ok=True, **note, result=result)
         except Cancelled:
             status, code = "CANCELLED", None
             raise
@@ -138,7 +160,7 @@ class Runner:
             event("tool.failed", code=code, exc=exc, start=started)
             return self.report(call, tool, "error", detail), dict(ok=False, error=detail)
         finally:
-            self.finish(key, status, code, round((monotonic() - started) * 1000))
+            self.finish(key, status, code, round((monotonic() - started) * 1000), snapshot)
 
     # 화면에 표시할 도구 이름과 결과만 담는다.
     def report(self, call, tool, status, detail):
@@ -150,13 +172,14 @@ class Runner:
         with Session(db_engine(self.scope.path)) as db, db.begin():
             row = ToolCall(request_id=self.scope.request_id, sequence=self.count, name=call.name,
                            access=tool.access if tool else None, status=status, error_code=code,
-                           arguments=json.dumps(call.arguments, ensure_ascii=False)[:2000])
+                           arguments=json.dumps({} if call.name == "preview_edit" else call.arguments, ensure_ascii=False)[:2000])
             db.add(row)
             db.flush()
             return row.id
 
     # 실행 결과와 걸린 시간을 기록한다.
-    def finish(self, key, status, code, elapsed):
+    def finish(self, key, status, code, elapsed, snapshot=None):
+        extra = dict(arguments=json.dumps(snapshot, ensure_ascii=False)) if snapshot else {}
         with Session(db_engine(self.scope.path)) as db, db.begin():
             db.execute(update(ToolCall).where(ToolCall.id == key)
-                       .values(status=status, error_code=code, duration_ms=elapsed))
+                       .values(status=status, error_code=code, duration_ms=elapsed, **extra))

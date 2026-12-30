@@ -8,6 +8,7 @@ from alembic.config import Config
 from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
+import os
 
 ROOT = Path(__file__).resolve().parents[2]
 DB = ROOT / "data" / "ra_free.db"
@@ -21,9 +22,26 @@ def create_tables(execute):
             execute(statement)
 
 
+# 모듈 단독 실행에서도 기본 DB 설정만 읽는다. 테스트용 명시 경로는 계속 SQLite다.
+def backend():
+    env = ROOT / ".env"
+    if env.is_file():
+        for line in env.read_text(encoding="utf-8-sig").splitlines():
+            name, sep, value = line.partition("=")
+            if sep and name.strip().startswith("DB_"):
+                os.environ.setdefault(name.strip(), value.strip().strip("\"'"))
+    value = os.getenv("DB_BACKEND","sqlite").lower()
+    if value not in ("sqlite","postgresql"):
+        raise ValueError("DB_BACKEND는 sqlite 또는 postgresql이어야 합니다.")
+    return value
+
+
 # DB 경로별로 SQLAlchemy 엔진을 생성하고 캐시한다.
 @lru_cache(maxsize=16)
 def db_engine(path=DB):
+    if path == DB and backend() == "postgresql":
+        from .postgres import connect_engine
+        return connect_engine()
     path.parent.mkdir(parents=True, exist_ok=True)
     engine = create_engine(URL.create("sqlite", database=str(path)), poolclass=NullPool)
 
@@ -41,9 +59,10 @@ lock = RLock()
 # 최신 마이그레이션을 적용하고 누락된 기본 데이터를 등록한다.
 def initialize(path=DB):
     with lock:
-        config = Config(str(ROOT / "alembic.ini"))
-        config.attributes["path"] = path
-        command.upgrade(config, "head")
+        if db_engine(path).dialect.name == "sqlite":
+            config = Config(str(ROOT / "alembic.ini"))
+            config.attributes["path"] = path
+            command.upgrade(config, "head")
         from sqlalchemy.orm import Session
         from .models import ModelSettings
         from .repositories import models, projects, providers, settings
@@ -60,6 +79,9 @@ def initialize(path=DB):
 
 # DB를 새 파일에 복사하고 무결성과 외래키를 검사한다.
 def backup(source=DB, target=None):
+    if source == DB and backend() == "postgresql":
+        from .postgres import dump
+        return dump(source.parent / "backups", target)
     if target is None:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         target = source.parent / "backups" / f"ra_free-{stamp}.db"

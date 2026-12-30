@@ -25,3 +25,6 @@ class StreamEvent(TypedDict, total=False):
     label: str
     status: str
     detail: str
+    diff: str
+    preview_id: int
+    proposal: str

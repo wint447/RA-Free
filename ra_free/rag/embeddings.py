@@ -42,10 +42,10 @@ def encode(vector, dimensions):
     return struct.pack(f"<{dimensions}f", *vector)
 
 
-def build(path, project, client, model=MODEL, dimensions=1024, progress=None):
+def build(path, project, client, model=MODEL, dimensions=1024, progress=None, *, only=None):
     """미생성 또는 버전이 다른 조각만 처리한다. 추론 중 DB 잠금을 잡지 않는다."""
     spec = (model, model_digest(client, model), dimensions)
-    pending = list(cache.inputs(path, project, spec))
+    pending = list(cache.inputs(path, project, spec, only=only))
     for offset in range(0, len(pending), 8):
         batch = pending[offset:offset+8]
         vectors = embed(client, model, [item[1] for item in batch])

@@ -66,6 +66,53 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(child.stderr.read(), b"")
         return events
 
+    # 승인 전에는 실행하지 않고 같은 연결에서 받은 승인만 한 번 사용한다.
+    def test_project_command(self):
+        from ra_free.rag.index import register
+        project = self.root/"app"
+        (project/"tests").mkdir(parents=True)
+        marker = project/"called"
+        script = project/"tests"/"test_demo.py"
+        script.write_text("import unittest, os\nfrom pathlib import Path\n"
+                          "class Demo(unittest.TestCase):\n"
+                          " def test_run(self):\n"
+                          "  Path('called').touch()\n"
+                          "  print('api_key=private-example')\n"
+                          "  self.assertNotIn('GEMINI_API_KEY', os.environ)\n", "utf8")
+        key = register(self.root/"test.db", str(project))
+        for approve in (False, True):
+            child = self.spawn(dict(action="command", project_id=key, kind="test"), GEMINI_API_KEY="private-example")
+            review = json.loads(child.stdout.readline())
+            self.assertEqual(review["type"], "COMMAND_REVIEW")
+            self.assertIn(str(project), review["message"])
+            self.assertIn("unittest", review["message"])
+            self.assertFalse(marker.exists())
+            self.write(child, dict(action="approve_command", approval=review["approval"], approved=approve))
+            result = self.rest(child)[-1]
+            if not approve:
+                self.assertEqual(result["type"], "CANCELLED")
+                self.assertFalse(marker.exists())
+            else:
+                self.assertTrue(marker.exists())
+                self.assertEqual((result["state"], result["exit_code"]), ("passed", 0))
+                self.assertNotIn("private-example", result["content"])
+        logs = "".join(p.read_text("utf8") for p in (self.root/"logs").glob("*.log"))
+        self.assertNotIn("private-example", logs)
+        self.assertNotIn(project.name + "/tests", logs)
+
+    # 계획 전용 경로에는 저장·명령 승인이 없고 재접속 후 작업 목록에 남는다.
+    def test_agent_plan_and_history(self):
+        from ra_free.rag.index import register
+        project = self.root/"app"
+        project.mkdir()
+        key = register(self.root/"test.db", str(project))
+        child = self.spawn(dict(action="agent", project_id=key, mode="plan", goal="파일 확인"))
+        events = self.rest(child)
+        self.assertFalse(any(e["type"]=="AGENT_REVIEW" for e in events))
+        self.assertEqual(events[-1].get("state"), "DONE", events[-1])
+        history = self.rest(self.spawn(dict(action="agent",project_id=key,mode="tasks")))
+        self.assertIn("파일 확인", history[1]["message"])
+
     # 스트리밍 요청을 시작한다.
     def ask(self, prompt):
         return self.spawn(dict(action="stream", session="개발", prompt=prompt))
