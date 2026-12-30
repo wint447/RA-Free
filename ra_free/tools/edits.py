@@ -150,7 +150,7 @@ def recent_edits(db, project):
     return dict(message="\n".join(rows) or "복원할 변경안이 없습니다.")
 
 
-def restore_data(db, root, saved, key):
+def restore_data(db, root, saved, key, *, previous=None):
     """DB가 가리키는 백업만 읽고 저장 후 타인이 수정한 파일은 거절한다."""
     path = saved["path"]
     if not saved.get("applied_hash") or saved.get("restored") or saved.get("root") != str(root):
@@ -158,7 +158,12 @@ def restore_data(db, root, saved, key):
     entries, _ = scan(root, allow_empty=path)
     if not any(entry.path == path for entry in entries):
         raise ValueError("파일이 없거나 접근이 제한되었습니다.")
-    raw, mode = verify_target(root, path, saved["applied_hash"])
+    if previous is None:
+        raw, mode = verify_target(root, path, saved["applied_hash"])
+    else:
+        if sha256(previous).hexdigest() != saved["applied_hash"]:
+            raise ValueError("연속된 변경 기록이 아닙니다.")
+        raw, mode = previous, None
     folder = Path(db).absolute().parent / "backups" / "edits"
     name = saved["backup"]
     backup = folder / name
@@ -202,6 +207,17 @@ def reindex(db, project, saved, data):
             return "키워드 색인 완료 · 벡터 갱신 실패, 벡터 색인을 다시 실행하세요."
         return "키워드 및 벡터 색인 완료"
     return "키워드 색인 완료"
+
+
+def snapshot(db, project, key):
+    """프로젝트에 귀속된 승인 변경안의 복원 메타데이터만 조회한다."""
+    with db_engine(db).connect() as conn:
+        original = conn.scalar(select(ToolCall.arguments).where(ToolCall.id == key,
+            ToolCall.status == "COMPLETED", ToolCall.name == "preview_edit"))
+    saved = json.loads(original or "{}")
+    if saved.get("project_id") != project:
+        raise ValueError("프로젝트의 변경안 이력을 확인하세요.")
+    return saved
 
 
 def edit_request(db, project, req):

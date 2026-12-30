@@ -1,0 +1,25 @@
+<Canvas xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="124" Height="130">
+  <Ellipse Canvas.Left="19" Canvas.Top="110" Width="86" Height="12" Fill="#400F1D36"/>
+  <Canvas Name="Body">
+    <Canvas.RenderTransform><TranslateTransform/></Canvas.RenderTransform>
+    <Path Data="M83,96 C113,108 101,73 114,78 C128,83 115,121 82,108Z" Fill="#72E4D0" Stroke="#192443" StrokeThickness="3"/>
+    <Ellipse Canvas.Left="33" Canvas.Top="66" Width="58" Height="48" Fill="#60D0CC" Stroke="#192443" StrokeThickness="3"/>
+    <Ellipse Canvas.Left="42" Canvas.Top="82" Width="40" Height="29" Fill="#E8FFFA"/>
+    <Path Data="M33,109 Q35,96 51,103 Q60,116 40,115Z M91,109 Q89,96 73,103 Q64,116 84,115Z" Fill="#A0F7DA" Stroke="#192443" StrokeThickness="3"/>
+    <Path Stroke="#192443" StrokeThickness="3.5" StrokeLineJoin="Round"
+          Data="M17,53 Q12,30 20,12 Q37,14 47,29 Q62,26 77,29 Q87,14 104,12 Q112,30 107,53 C119,99 5,99 17,53Z">
+      <Path.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Color="#D0FFE9" Offset="0"/><GradientStop Color="#57D7CF" Offset="1"/>
+      </LinearGradientBrush></Path.Fill>
+    </Path>
+    <Path Data="M23,36 L25,21 37,31Z M101,36 L99,21 87,31Z" Fill="#537090"/>
+    <Rectangle Canvas.Left="24" Canvas.Top="40" Width="76" Height="38" RadiusX="18" RadiusY="18" Fill="#17263F"/>
+    <Canvas Name="Eyes">
+      <Ellipse Canvas.Left="40" Canvas.Top="49" Width="8" Height="15" Fill="#B2FFF1"/>
+      <Ellipse Canvas.Left="76" Canvas.Top="49" Width="8" Height="15" Fill="#B2FFF1"/>
+    </Canvas>
+    <Path Data="M56,63 Q62,71 68,63" Stroke="#DFFFFF" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+    <Path Data="M34,65 H40 M84,65 H90" Stroke="#FF9DA7" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+    <Path Data="M62,90 L65,96 71,98 65,100 62,106 59,100 53,98 59,96Z" Fill="#246F86"/>
+  </Canvas>
+</Canvas>

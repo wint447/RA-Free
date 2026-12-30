@@ -1,0 +1,10 @@
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+$compiler = Join-Path $framework 'csc.exe'
+$target = Join-Path $root 'AIPet.exe'
+$references = @('WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','System.Xaml.dll','System.Windows.Forms.dll','System.Drawing.dll')
+$flags = foreach ($file in $references) { '/reference:' + (Join-Path $framework $file) }
+& $compiler /nologo /target:winexe /optimize+ /codepage:65001 @flags "/resource:$PSScriptRoot\Pet.xaml,Pet.xaml" "/out:$target" "$PSScriptRoot\AIPet.cs"
+if ($LASTEXITCODE -ne 0) { throw 'AIPet build failed. Close the running pet before rebuilding.' }
+Write-Output $target

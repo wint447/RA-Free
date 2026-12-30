@@ -15,6 +15,7 @@ from ..rag.index import project_root
 from ..rag.verification import read_verified
 from ..tools import commands, edits, files
 from ..tools.registry import load
+from . import advisor, batch, creation, insights
 from .policy import FINAL, READ
 
 
@@ -82,13 +83,13 @@ class Manager:
         if accepted is not True:
             raise Cancelled
 
-    def ask(self, instruction, allowed):
+    def ask(self, instruction, allowed, *, prompt=None, target=None):
         """모델 요청마다 허용 도구를 다시 제한하고 실행 증거를 수집한다."""
         self.consume("requests")
         self.allowed = allowed
-        self.range = self.task.plan_json.get("target")
+        self.range = target or self.task.plan_json.get("target")
         chunks, previews = [], []
-        with closing(stream_chat("ollama", self.task.session, self.task.goal, self.db,
+        with closing(stream_chat("ollama", self.task.session, prompt or self.task.goal, self.db,
                      project_id=self.project, task=instruction, cancel=self.token, agent=self)) as events:
             for item in events:
                 kind = item["type"]
@@ -103,6 +104,8 @@ class Manager:
                 elif kind == "CANCELLED":
                     raise Cancelled
                 elif kind == "COMPLETED":
+                    if self.task.plan_json.get("creation") and item.get("finish_reason") != "stop":
+                        raise ValueError("파일 내용 생성이 정상 종료되지 않았습니다.")
                     return "".join(chunks), previews, item["request_id"]
         raise ValueError("모델 종료 신호가 없습니다.")
 
@@ -114,6 +117,8 @@ class Manager:
             raise ValueError("작업 모델이 변경되었습니다.")
 
     def digest(self):
+        if self.task.plan_json.get("batch"):
+            return batch.digest(self,self.task.plan_json["batch"])
         _, raw = read_verified(project_root(self.db,self.project), self.task.target_path)
         if raw is None:
             raise ValueError("대상 파일을 읽을 수 없습니다.")
@@ -131,8 +136,6 @@ class Manager:
             self.move("DONE", request_id=rid, meta={"plan":text[:1600],"result":"읽기 전용 계획 완료"})
             return
         self.check_access()
-        if len(files.RANGE.findall(self.task.goal))>1:
-            raise ValueError("한 작업에 한 파일의 한 구간만 지정하세요.")
         target = explicit or target_in(text)
         if not target:
             raise ValueError("작업할 파일과 줄을 지정해 새로 요청하세요. 예) sample.txt 2줄")
@@ -225,7 +228,10 @@ class Manager:
             self.move("WAIT_COMMAND")
             return
         if meta.get("previous") in ("APPLYING","VERIFYING","ANALYZING") or meta.get("saved"):
-            self.move("PARTIAL",meta={"result":"중단된 저장 또는 실행 결과 확인 필요. /undo와 파일을 확인하세요."})
+            self.move("PARTIAL",meta={"result":"중단된 생성 경로를 직접 확인하세요." if meta.get("creation") else "중단된 저장 또는 실행 결과 확인 필요. /undo와 파일을 확인하세요."})
+            return
+        if meta.get("creation"):
+            self.move("PLANNING")
             return
         if current.mode=="agent" and meta.get("target") and meta.get("previous") in ("PROPOSING","WAIT_EDIT"):
             try:
@@ -237,6 +243,33 @@ class Manager:
         else:
             self.move("PLANNING")
 
+    def dispatch(self):
+        """명시적인 작업 명령과 조회를 분리하고 모델 답변을 명령으로 실행하지 않는다."""
+        goal = self.task.goal.strip()
+        parts = goal.split(None,1)
+        verb, arg = parts[0], parts[1] if len(parts)>1 else ""
+        if self.task.mode=="plan":
+            self.planning()
+            return
+        if verb in ("create","mkdir"):
+            creation.run(self)
+            return
+        if verb=="undo":
+            if not re.fullmatch(r"[1-9][0-9]{0,17}",arg):
+                raise ValueError("사용법 · /agent undo 작업번호")
+            batch.undo(self,int(arg))
+            return
+        ranges = files.RANGE.findall(goal)
+        if verb=="gemini":
+            if not 1<=len(ranges)<=4:
+                raise ValueError("Gemini 계획에 사용할 파일명과 줄 범위 1~4개를 지정하세요.")
+            self.check_access()
+            advisor.consult(self)
+        if len(ranges)>1:
+            batch.plan(self,ranges)
+        else:
+            self.planning()
+
     def run(self, req):
         """한 작업의 전이를 직렬 처리한다. 중단 시 미확정 명령을 자동 재실행하지 않는다."""
         if not self.project:
@@ -245,13 +278,31 @@ class Manager:
             self.resume(req["resume"])
         else:
             mode=req.get("mode","agent")
+            goal = req["goal"].strip()
+            if mode=="agent" and (goal in ("git","stats") or goal.startswith("deps ")):
+                if goal=="stats":
+                    report = insights.metrics(self)
+                else:
+                    self.task = tasks.create(self.engine,self.project,req.get("session") or "default",
+                                             goal,settings("ollama",self.db)[0],"plan")
+                    try:
+                        report = insights.git_status(self) if goal=="git" else insights.dependencies(self,goal[5:].strip())
+                    except Exception as exc:
+                        self.move("CANCELLED" if isinstance(exc,Cancelled) else "FAILED",error_code=type(exc).__name__)
+                        raise
+                    self.move("DONE",meta={"result":"조회 완료"})
+                self.emit(dict(type="TASK",state="DONE",message=report))
+                return "DONE"
             self.task=tasks.create(self.engine,self.project,req.get("session") or "default",
                                    req["goal"],settings("ollama",self.db)[0],mode)
         try:
             self.note(self.task.goal)
             if self.task.state=="PLANNING":
-                self.planning()
-            advice=""
+                try:
+                    self.dispatch()
+                except OSError as exc:
+                    raise ValueError("프로젝트 경로와 접근 권한을 확인하세요.") from exc
+            advice=self.task.plan_json.get("advice","")
             if self.task.state=="WAIT_COMMAND":
                 self.verify()
                 if self.task.state=="ANALYZING":
@@ -259,7 +310,10 @@ class Manager:
             while self.task.state=="PROPOSING":
                 if str(project_root(self.db,self.project))!=self.task.plan_json["root"]:
                     raise ValueError("프로젝트 경로가 변경되었습니다.")
-                self.modify(advice)
+                if self.task.plan_json.get("batch"):
+                    batch.modify(self,advice)
+                else:
+                    self.modify(advice)
                 failure=self.verify()
                 if self.task.state!="ANALYZING":
                     break
@@ -268,10 +322,13 @@ class Manager:
                 if self.task.plan_json.get("line_change"):
                     raise ValueError("수정 범위를 다시 확인하세요.")
                 advice=analysis
-                self.move("PROPOSING",request_id=rid)
+                # 오류 출력은 승인된 대상 목록을 좁히는 용도로만 쓴다.
+                rows = self.task.plan_json.get("batch",[])
+                named = [r["path"] for r in rows if r["path"] in failure.replace("\\","/")]
+                self.move("PROPOSING",request_id=rid,meta={"retry_paths":named})
         except Exception as exc:
             if self.task.state not in FINAL:
-                state="PARTIAL" if self.task.plan_json.get("saved") else ("CANCELLED" if isinstance(exc,Cancelled) else "FAILED")
+                state="PARTIAL" if self.task.plan_json.get("saved") or self.task.plan_json.get("restored") else ("CANCELLED" if isinstance(exc,Cancelled) else "FAILED")
                 self.move(state,error_code=type(exc).__name__)
             if isinstance(exc,Cancelled):
                 self.note(summary(self.task))

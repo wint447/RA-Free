@@ -8,7 +8,9 @@ sealed class EditConfirm : Form {
     public bool VerifyAfter { get { return verify.Checked; } }
 
     public EditConfirm(long id, Reply review, bool restore=false, bool agent=false) {
-        Text="변경안 #"+id+(restore ? "  ·  원본 복원 확인" : "  ·  파일 저장 확인");
+        bool creating=agent && id==0;
+        bool group=agent && id<0;
+        Text=group ? (id==-1 ? "작업 복원 검토" : "여러 파일 변경 검토") : creating ? "새 파일 또는 폴더 생성 확인" : "변경안 #"+id+(restore ? "  ·  원본 복원 확인" : "  ·  파일 저장 확인");
         StartPosition=FormStartPosition.CenterParent;
         MinimizeBox=false;
         ShowInTaskbar=false;
@@ -34,14 +36,14 @@ sealed class EditConfirm : Form {
         view.ScrollToCaret();
         layout.Controls.Add(view);
         verify.Text=(restore ? "복원" : "저장")+" 후 unittest 실행 승인 창 열기";
-        if (agent) { verify.Text="저장 후 검증 실행은 별도로 승인합니다."; verify.Enabled=false; }
+        if (agent) { verify.Text=group && id==-1 ? "변경 이후 수정된 파일은 복원할 수 없습니다." : creating ? "생성 후 경로와 내용을 확인합니다." : "저장 후 검증 실행은 별도로 승인합니다."; verify.Enabled=false; }
         layout.Controls.Add(verify);
         var bar=new FlowLayoutPanel { FlowDirection=FlowDirection.RightToLeft, Dock=DockStyle.Fill, Padding=new Padding(0,8,0,0) };
-        var save=new Button { Text=restore ? "승인하고 복원" : "승인하고 저장", Width=150, Height=36, DialogResult=DialogResult.OK, BackColor=Color.FromArgb(28,102,76), ForeColor=Color.White, FlatStyle=FlatStyle.Flat };
+        var save=new Button { Text=(restore || id==-1) ? "승인하고 복원" : "승인하고 저장", Width=150, Height=36, DialogResult=DialogResult.OK, BackColor=Color.FromArgb(28,102,76), ForeColor=Color.White, FlatStyle=FlatStyle.Flat };
         var cancel=new Button { Text="취소", Width=95, Height=36, DialogResult=DialogResult.Cancel };
         bar.Controls.Add(save);
         bar.Controls.Add(cancel);
-        bar.Controls.Add(new Label { Text=restore ? "현재 파일도 백업합니다." : "원본을 백업한 뒤 교체합니다.", AutoSize=true, Margin=new Padding(4,10,14,0) });
+        bar.Controls.Add(new Label { Text=creating ? "생성 취소는 /agent undo 작업번호" : restore ? "현재 파일도 백업합니다." : "원본을 백업한 뒤 교체합니다.", AutoSize=true, Margin=new Padding(4,10,14,0) });
         layout.Controls.Add(bar);
         CancelButton=cancel;
         ActiveControl=cancel;

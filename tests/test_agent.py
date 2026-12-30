@@ -55,6 +55,45 @@ class AgentTests(unittest.TestCase):
     def create(self):
         return tasks.create(self.engine,self.key,"demo","작업","demo")
 
+    def test_create_file(self):
+        goal = 'create "src/new folder/a.txt" 한 줄 작성'
+        self.assertEqual(self.manager.run(dict(goal=goal)), "DONE")
+        self.assertEqual((self.root/"src/new folder/a.txt").read_text("utf8"), "sample.txt 2줄을 고칩니다.")
+        self.assertEqual(self.actions, ["PLAN","EDIT"])
+        self.assertFalse(any(self.offers))
+        self.assertIn("색인 완료", self.manager.task.plan_json["result"])
+
+    def test_create_empty_and_folder(self):
+        self.assertEqual(self.manager.run(dict(goal="mkdir foo/bar")), "DONE")
+        self.assertTrue((self.root/"foo/bar").is_dir())
+        self.assertEqual(self.manager.run(dict(goal="create foo/bar/empty.py")), "DONE")
+        self.assertEqual((self.root/"foo/bar/empty.py").read_bytes(), b"")
+        self.assertFalse(self.offers)
+
+    def test_create_exclusions(self):
+        (self.root/".raignore").write_text("skip/\n")
+        for name in ["sample.txt","../out.txt","C:/abc.txt","NUL.txt",".env","skip/a.py",
+                     "a/../one.txt","data/a.txt","secrets.json","foo.exe","dir/file.txt:alt"]:
+            with self.subTest(name=name):
+                self.assertEqual(self.manager.run(dict(goal="create "+name)), "FAILED")
+        self.assertFalse(self.actions)
+
+    def test_create_cancel_and_conflict(self):
+        dest = self.root/"late.txt"
+        self.manager.confirm = lambda kind, *a, **kw: kind=="PLAN"
+        with self.assertRaises(Cancelled):
+            self.manager.run(dict(goal="create sub/file.py"))
+        self.assertFalse((self.root/"sub").exists())
+
+        def conflict(kind, *args, **kwargs):
+            if kind=="EDIT":
+                dest.write_bytes(b"other")
+            return True
+
+        self.manager.confirm = conflict
+        self.assertEqual(self.manager.run(dict(goal="create late.txt")), "FAILED")
+        self.assertEqual(dest.read_bytes(), b"other")
+
     def test_version_and_isolation(self):
         t = self.create()
         with self.assertRaises(ValueError):
@@ -70,6 +109,152 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(tasks.get(self.engine,self.key,t.id).state,"WAIT_PLAN")
         with self.assertRaises(ValueError):
             tasks.move(self.engine,nxt,"DONE")
+
+    def setup_batch(self):
+        self.other = self.root/"other.txt"
+        self.other.write_bytes(b"first\ncount = 731\nlast\n")
+        self.req["goal"] = "sample.txt 2줄, other.txt 2줄 값을 1씩 증가"
+        def model(name, context, cancel, messages, tools):
+            for kind, data in self.model(name,context,cancel,messages,tools):
+                if kind=="TOOL_CALLS":
+                    data["calls"][0]["function"]["arguments"]["path"] = self.manager.range[0]
+                yield kind,data
+        self.enterContext(patch("ra_free.engine.stream",model))
+        self.execute = self.enterContext(patch.object(commands,"execute",return_value=dict(
+            state="passed",exit_code=0,content="ok")))
+
+    def test_batch_and_undo(self):
+        self.setup_batch()
+        self.assertEqual(self.manager.run(self.req),"DONE",self.events)
+        self.assertEqual(self.actions,["PLAN","EDIT","COMMAND"])
+        self.assertIn(b"732",self.file.read_bytes())
+        self.assertIn(b"733",self.other.read_bytes())
+        key = self.manager.task.id
+        self.assertEqual(self.manager.run(dict(goal=f"undo {key}")),"DONE",self.events)
+        self.assertEqual(self.file.read_bytes(),b"first\r\ncount = 731\r\nlast\r\n")
+        self.assertEqual(self.other.read_bytes(),b"first\ncount = 731\nlast\n")
+        self.assertEqual(self.manager.run(dict(goal=f"undo {key}")),"FAILED")
+
+    def test_batch_preflight(self):
+        self.setup_batch()
+        def conflict(kind,*args,**kwargs):
+            if kind=="EDIT":
+                self.other.write_bytes(b"outside")
+            return True
+        self.manager.confirm=conflict
+        self.assertEqual(self.manager.run(self.req),"FAILED",self.events)
+        self.assertIn(b"731",self.file.read_bytes())
+        self.assertEqual(self.other.read_bytes(),b"outside")
+        self.execute.assert_not_called()
+
+    def test_batch_rollback(self):
+        from ra_free.tools import edits
+        self.setup_batch()
+        apply = edits.edit_request
+        def fail(db,project,req):
+            if req["action"]=="apply_edit" and self.manager.task.plan_json.get("saved"):
+                raise ValueError("두 번째 파일 잠금")
+            return apply(db,project,req)
+        with patch.object(edits,"edit_request",fail):
+            self.assertEqual(self.manager.run(self.req),"FAILED",self.events)
+        self.assertIn("자동 복원 완료",self.manager.task.plan_json["result"])
+        for path in (self.file,self.other):
+            self.assertIn(b"731",path.read_bytes())
+
+    def test_retry_only_named_file(self):
+        self.setup_batch()
+        self.execute.side_effect=[dict(state="failed",exit_code=1,content="other.txt failed"),
+                                  dict(state="passed",exit_code=0,content="ok")]
+        self.assertEqual(self.manager.run(self.req),"DONE",self.events)
+        self.assertEqual(len(self.manager.task.plan_json["saved"]),3)
+        self.assertIn(b"732",self.file.read_bytes())
+        self.assertIn(b"734",self.other.read_bytes())
+
+    def test_undo_after_retry(self):
+        self.setup_batch()
+        self.execute.side_effect=[dict(state="failed",exit_code=1,content="failure"),
+                                  dict(state="passed",exit_code=0,content="ok")]
+        self.assertEqual(self.manager.run(self.req),"DONE",self.events)
+        self.assertEqual(self.manager.run(dict(goal=f"undo {self.manager.task.id}")),"DONE",self.events)
+        for path in (self.file,self.other):
+            self.assertIn(b"731",path.read_bytes())
+
+    def test_deps_and_stats(self):
+        (self.root/"service.py").write_text("from lib import add\n")
+        (self.root/"lib.py").write_text("add = 1\n")
+        self.assertEqual(self.manager.run(dict(goal="deps service.py")),"DONE")
+        self.assertIn("lib.py",self.events[-1]["message"])
+        self.manager.run(dict(goal="mkdir stats"))
+        self.manager.run(dict(goal="stats"))
+        self.assertIn("100.0%",self.events[-1]["message"])
+
+    def test_external_reject(self):
+        self.manager.confirm=lambda *a,**kw: False
+        with patch("ra_free.agent.advisor.external.preview",return_value={"max_cost":0.1}), \
+                patch("ra_free.agent.advisor.chat") as chat, self.assertRaises(Cancelled):
+            self.manager.run(dict(goal="gemini sample.txt 2줄 변경"))
+        chat.assert_not_called()
+
+    def test_undo_creation(self):
+        for goal in ["create p/q/t.txt 내용 작성","mkdir p/q","create p/q/t.txt"]:
+            self.assertEqual(self.manager.run(dict(goal=goal)),"DONE",self.events)
+            self.assertEqual(self.manager.run(dict(goal=f"undo {self.manager.task.id}")),"DONE",self.events)
+            self.assertFalse((self.root/"p").exists())
+
+    def test_undo_creation_conflicts(self):
+        self.manager.run(dict(goal="create p/q/a.txt"))
+        goal = f"undo {self.manager.task.id}"
+        target = self.root/"p/q/a.txt"
+        target.write_bytes(b"changed")
+        self.assertEqual(self.manager.run(dict(goal=goal)),"FAILED")
+        target.write_bytes(b"")
+        sibling = target.with_name("other.py")
+        sibling.write_bytes(b"new")
+        self.assertEqual(self.manager.run(dict(goal=goal)),"FAILED")
+        self.assertTrue(target.exists())
+        self.assertTrue(sibling.exists())
+
+    def test_gemini_advice(self):
+        import json
+        with patch.dict(os.environ,dict(GEMINI_MODEL="gemini-3.8-flash",GEMINI_API_KEY="test-key")), \
+                patch("ra_free.providers.HTTPSConnection") as connection, \
+                patch.object(commands,"execute",return_value=dict(state="passed",exit_code=0,content="ok")):
+            reply = connection.return_value.getresponse.return_value
+            reply.status=200
+            reply.read.return_value=json.dumps(dict(candidates=[dict(content=dict(parts=[dict(text="한 줄 수정")]),
+                finishReason="STOP")],usageMetadata=dict(promptTokenCount=10,candidatesTokenCount=5))).encode()
+            self.assertEqual(self.manager.run(dict(goal="gemini sample.txt 2줄 변경")),"DONE",self.events)
+            self.assertEqual(self.actions,["EXTERNAL","PLAN","EDIT","COMMAND"])
+            self.assertEqual(connection.return_value.request.call_count,1)
+            self.assertEqual(self.manager.task.plan_json["advice"],"한 줄 수정")
+
+    def test_dependency_order(self):
+        from ra_free.agent.insights import order
+        from types import SimpleNamespace
+        scope = SimpleNamespace(path=self.db,project_id=self.key,check=lambda:None)
+        for ext,code in [("ts","import {x} from './lib'"),("py","from lib import x")]:
+            names = [f"service.{ext}",f"lib.{ext}"]
+            for name,body in zip(names,[code,"x=1"]):
+                (self.root/name).write_text(body)
+            ordered,_ = order(scope,[{"path":n} for n in names])
+            self.assertEqual(ordered[0]["path"],names[1])
+
+    def test_git_status(self):
+        import shutil
+        import subprocess
+        if not shutil.which("git"):
+            self.skipTest("Git 미설치")
+        subprocess.run(["git","init","-q"],cwd=self.root,check=True)
+        tracked = self.root/"tracked.py"
+        tracked.write_text("original\\n")
+        subprocess.run(["git","add","tracked.py"],cwd=self.root,check=True)
+        tracked.write_text("updated\\n")
+        (self.root/".env").write_text("ignored")
+        self.assertEqual(self.manager.run(dict(goal="git")),"DONE")
+        self.assertIn("?? sample.txt",self.events[-1]["message"])
+        self.assertIn("작업 +1 -1",self.events[-1]["message"])
+        self.assertIn("스테이징 +1 -0",self.events[-1]["message"])
+        self.assertNotIn(".env",self.events[-1]["message"])
 
     def test_read_only(self):
         self.assertEqual(self.manager.run(dict(self.req,mode="plan")),"DONE")

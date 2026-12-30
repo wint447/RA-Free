@@ -19,7 +19,7 @@ def create(engine, project, session, goal, model, mode="agent", target=None):
     try:
         with Session(engine, expire_on_commit=False) as db, db.begin():
             task = Task(project_id=project, session=session, goal=goal, model=model, mode=mode,
-                        limits_json=LIMITS.copy(), plan_json={"owner":os.getpid()}, target_path=path,
+                        updated_at=datetime.now(timezone.utc), limits_json=LIMITS.copy(), plan_json={"owner":os.getpid()}, target_path=path,
                         start_line=start, end_line=end)
             db.add(task)
             db.flush()
@@ -44,8 +44,12 @@ def recent(engine, project):
 
 def move(engine, task, target, *, meta=None, elapsed=0, operation_id=None, **evidence):
     """승인을 기다리는 동안 DB 잠금을 유지하지 않고 예상 버전이 맞을 때만 진행한다."""
-    validate(task, target, evidence)
-    now = datetime.now(timezone.utc)
+    validate(task, target, {**evidence, "creation_verified":(meta or {}).get("creation_verified")})
+    # Windows에서 시계 보정이 일어나도 단계 종료 시각이 시작보다 앞서지 않게 한다.
+    started = task.updated_at
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    now = max(datetime.now(timezone.utc), started)
     plan = {**task.plan_json, **(meta or {}), "owner":os.getpid(), "previous":task.state}
     changes = dict(state=target, version=task.version+1, updated_at=now,
                    plan_json=plan, active_ms=task.active_ms+max(0,elapsed))

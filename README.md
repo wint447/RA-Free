@@ -57,32 +57,118 @@
 
 ## 빠른 시작
 
-**준비물** &nbsp; Windows 10/11 · [Python 3.12](https://www.python.org/downloads/) · [Ollama](https://ollama.com/download)
+처음 한 번만 아래 순서대로 진행합니다. 명령은 모두 **PowerShell**에서 실행합니다.
+
+### 1. 프로그램 설치
 
 ```powershell
-# 1. 모델과 소스 받기
-ollama pull qwen3:4b-instruct
+winget install -e --id Git.Git
+winget install -e --id Python.Python.3.12
+winget install -e --id Ollama.Ollama
+```
+
+이미 설치한 항목은 건너뜁니다. 설치 후 PowerShell을 **새로 열어야** 명령을 인식합니다. 직접 받으려면 [Python](https://www.python.org/downloads/)과 [Ollama](https://ollama.com/download) 공식 페이지를 이용하세요.
+
+### 2. Ollama 모델 받기
+
+```powershell
+ollama pull qwen3:4b-instruct      # 채팅용 (약 2.5GB)
+ollama pull qwen3-embedding:0.6b   # 파일 의미 검색용 (약 0.6GB)
+ollama list                        # 두 모델이 보이면 완료
+```
+
+연결 오류가 나오면 시작 메뉴에서 Ollama를 실행한 뒤 다시 시도하세요. 검색용 모델이 없으면 키워드 검색만 사용합니다.
+
+### 3. 소스와 Python 패키지
+
+```powershell
 git clone https://github.com/wint447/RA-Free.git
 cd RA-Free
-
-# 2. 가상환경과 패키지 설치
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install ".[web,test]"
-
-# 3. 설정 파일 만들기
+.\.venv\Scripts\python.exe -m pip install ".[web,test,postgres]"
 Copy-Item .env.example .env
-notepad .env
+```
 
-# 4. 채팅 창 빌드와 실행
+`.venv`는 만든 PC에서만 동작합니다. 다른 PC로 옮길 때는 복사하지 말고 새로 만드세요.
+
+### 4. DB 구성
+
+둘 중 하나를 고릅니다. 두 DB의 데이터는 서로 옮겨지거나 동기화되지 않습니다.
+
+| | SQLite | PostgreSQL |
+|---|---|---|
+| 추가 설치 | 없음 | 15 또는 16 |
+| 추천 | 간단히 혼자 사용 | DB를 직접 관리하고 조회할 때 |
+| `.env` | `DB_BACKEND=sqlite` | `DB_BACKEND=postgresql` (`.env.example`의 기본값) |
+
+**SQLite** — `.env`에서 `DB_BACKEND=sqlite`로 바꾸면 끝입니다. 처음 실행할 때 `data/ra_free.db`가 만들어집니다.
+
+**PostgreSQL** — 설치 화면에서 정한 `postgres` 계정의 비밀번호를 기억해 두세요.
+
+```powershell
+winget install -e --id PostgreSQL.PostgreSQL.16 --interactive
+```
+
+`docs/sql/schema.sql`의 `INSERT INTO projects` 줄에 있는 경로를 내 RA-Free 폴더로 바꿉니다. 작은따옴표 안의 `\`는 `\\`로 두 번 씁니다. 그다음 RA-Free 폴더에서 DB와 테이블을 만듭니다. 비밀번호는 명령마다 입력합니다.
+
+```powershell
+$pg = 'C:\Program Files\PostgreSQL\16\bin'
+$env:PGCLIENTENCODING = 'UTF8'
+& "$pg\createdb.exe" -h localhost -p 5432 -U postgres -T template0 -E UTF8 "RA-Free"
+& "$pg\psql.exe" -X -h localhost -p 5432 -U postgres -d "RA-Free" -v ON_ERROR_STOP=1 -f .\docs\sql\schema.sql
+```
+
+`RA-Free PostgreSQL checks passed`와 `22`가 나오면 완료입니다. **새 DB에 한 번만** 실행하세요. pgAdmin을 쓰는 방법은 [PostgreSQL 구축](docs/PostgreSQL-구축.md)에 있습니다.
+
+### 5. 설정 파일
+
+```powershell
+notepad .env
+```
+
+```ini
+OLLAMA_MODEL=qwen3:4b-instruct
+
+# SQLite를 골랐으면 아래 한 줄만 sqlite로 바꿉니다.
+DB_BACKEND=postgresql
+DB_HOST=localhost
+DB_PORT=5432
+DB_NAME=RA-Free
+DB_SCHEMA=public
+DB_USER=postgres
+DB_PASSWORD=설치할 때 정한 비밀번호
+```
+
+`.env`에는 비밀번호와 API 키가 평문으로 저장됩니다. Git에는 올라가지 않으니 다른 곳에 공유하지 마세요.
+
+### 6. 확인하고 실행
+
+```powershell
+.\.venv\Scripts\python.exe -m ra_free.database init   # DB 연결과 초기화
+.\.venv\Scripts\python.exe main.py --models           # Ollama 연결과 모델 확인
 powershell -ExecutionPolicy Bypass -File .\desktop\build.ps1
 .\RA-Free.exe
 ```
 
-3번에서 메모장이 열리면 모델 이름을 입력하고 저장합니다.
+창이 열리면 **프로젝트**를 선택하고 **벡터 갱신**을 한 번 누릅니다. 프로젝트를 선택해야 파일을 참고해 답합니다.
 
-```ini
-OLLAMA_MODEL=qwen3:4b-instruct
-```
+<details>
+<summary><b>설치가 안 될 때</b></summary>
+
+<br>
+
+| 증상 | 확인할 것 |
+|---|---|
+| `py`, `ollama` 명령을 찾을 수 없음 | PowerShell을 새로 열기 |
+| `OLLAMA_MODEL 설정이 필요합니다` | `.env`에 모델 이름 입력 |
+| Ollama에 연결할 수 없음 | Ollama 실행 후 `ollama list` 확인 |
+| DB 연결 실패 | `python.exe -m ra_free.database.postgres`로 확인. PostgreSQL 서비스 실행 여부, 포트, 비밀번호 점검 |
+| `이미 프로젝트 테이블이 있습니다` | 이미 구축한 DB이므로 `schema.sql`을 다시 실행하지 않음 |
+| `.env`의 모델을 바꿔도 그대로임 | 채팅 창에서 `/model reset` 입력 후 다시 열기 |
+
+DB 백업은 `.\.venv\Scripts\python.exe -m ra_free.database backup`이며 `data/backups`에 저장됩니다.
+
+</details>
 
 > [!NOTE]
 > `RA-Free.exe`는 같은 폴더의 `.venv`와 Python 소스를 사용합니다. EXE만 따로 옮기지 말고 바탕화면에는 바로 가기를 만드세요.
@@ -159,7 +245,9 @@ OLLAMA_MODEL=qwen3:4b-instruct
 | `RA_PROVIDER` | CLI의 기본 제공자 | `ollama` |
 | `OLLAMA_MODEL` | 기본 로컬 모델. 채팅 창이나 `--use-model`에서 저장한 선택이 있으면 그 모델을 먼저 사용 | `qwen3:4b-instruct` |
 | `RA_KEEP_ALIVE` | 모델을 메모리에 유지할 시간. `0`은 즉시 해제 | `10m` |
-| `OPENAI_*` · `ANTHROPIC_*` · `GEMINI_*` | 외부 AI를 직접 선택할 때만 필요 | 비워 둠 |
+| `DB_BACKEND` | 저장할 DB. `sqlite` 또는 `postgresql` | `postgresql` |
+| `DB_HOST` · `DB_PORT` · `DB_NAME` · `DB_USER` · `DB_PASSWORD` | PostgreSQL 접속 정보 | `localhost` · `5432` · `RA-Free` |
+| `OPENAI_*` · `ANTHROPIC_*` · `GEMINI_*` | 외부 AI를 직접 선택할 때만 필요. `_MODEL`과 `_API_KEY`를 **둘 다** 입력해야 `/model`에서 선택 가능 | 비워 둠 |
 
 로컬 모델이 실패해도 외부 AI로 자동 전환하지 않습니다. 외부 AI를 직접 선택하면 질문과 최근 외부 대화가 해당 서비스로 전송되고 비용이 발생할 수 있습니다. 채팅 창, 명령줄, HTTP API 모두 전송 내용을 확인한 뒤에만 보냅니다.
 
@@ -320,4 +408,43 @@ RA-Free
 - /tasks — 최근 작업 목록
 - /resume 1 — 중단된 작업 번호로 재개를 요청합니다.
 
-기존 파일 하나의 한 구간만 수정합니다. 검증 실패 시 한 번 더 수정안을 요청할 수 있습니다. 저장 또는 명령 실행 중에 중단되면 중복 실행을 방지하기 위해 결과를 직접 확인해야 합니다.
+한 번에 기존 파일 최대 네 개를 수정할 수 있고, 파일마다 한 구간만 지정합니다. 검증 실패 시 한 번 더 수정안을 요청할 수 있습니다. 저장 또는 명령 실행 중에 중단되면 중복 실행을 방지하기 위해 결과를 직접 확인해야 합니다.
+
+### 19-7 새 파일과 폴더 생성
+
+프로젝트를 선택하고 파일 도구를 켠 뒤 채팅창에 한 줄씩 입력합니다.
+
+    /agent mkdir src/services
+    /agent create src/services/hello.py 인사하는 greet 함수를 작성해줘
+    /agent create "회의 자료/메모.txt"
+
+경로는 프로젝트 기준 상대경로입니다. 공백이 있으면 큰따옴표로 감쌉니다. 첫 승인에서 누락된 상위 폴더와 대상을 확인합니다. 내용 지시가 있으면 로컬 모델이 초안을 작성하고, 생략하면 빈 파일을 준비합니다. 두 번째 승인에서 전체 내용을 확인한 뒤 생성합니다.
+
+기존 대상, 링크, 숨김 경로, 프로젝트 제외 규칙에 해당하는 경로는 거부합니다. 모델 출력은 UTF-8 64 KiB, 1,000줄까지 허용합니다. 생성 후 폴더 위치 또는 파일 내용 일치를 확인하며, 내용이 있는 파일은 색인을 갱신합니다. 프로그램 테스트는 별도로 /run test를 실행합니다.
+
+신규 생성 취소는 /agent undo 작업번호를 사용합니다. 생성 도중 오류가 발생하면 이미 만든 폴더나 파일이 남을 수 있으므로 /tasks에서 상태와 경로를 확인하세요.
+
+### 19-8~15 여러 파일 작업과 복원
+
+    /agent src/lib.py 3줄, src/main.py 7~8줄 함수 이름을 calculate로 통일 /run test
+    /agent deps src/main.py
+    /tasks
+    /agent undo 12
+    /agent git
+    /agent gemini src/lib.py 3줄 반환값을 정수로 변경 /run test
+    /agent stats
+
+| 단계 | 동작과 범위 |
+|---|---|
+| 19-8 | 서로 다른 파일 2~4개에 공백 없는 상대 경로와 각 1~200줄의 구간을 지정합니다. 모든 변경안을 한 창에서 검토합니다. |
+| 19-9 | deps는 Python import와 JS·TS 상대 참조 후보를 조회합니다. 동적 로딩과 경로 별칭은 해석하지 않습니다. |
+| 19-10 | 지정한 파일 사이에 직접 참조가 있으면 의존 대상부터 변경안을 준비합니다. 순환 참조가 남으면 요청 순서로 진행합니다. 계획 승인, 파일별 제안, 전체 승인, 순차 저장, 검증 명령 승인 순입니다. |
+| 19-11 | /agent undo는 /tasks의 작업 번호로 재시도분까지 역순 복원합니다. /undo는 변경안 번호 하나를 사용합니다. 생성 취소는 이 버전에서 경로 식별자를 기록한 작업만 지원합니다. 파일을 백업한 뒤 승인된 생성 파일과 그 작업에서 만든 빈 폴더만 제거합니다. |
+| 19-12 | git은 승인 후 Git 상태와 작업 폴더·스테이징 각각의 변경 줄 수를 로컬에서 조회합니다. 제외 파일과 삭제 경로는 숨깁니다. 커밋과 푸시는 수행하지 않습니다. |
+| 19-13 | 테스트 실패 시 로컬 모델이 원인을 분석하고 최대 한 번 다시 제안합니다. 오류에 대상 경로가 나오면 해당 파일로 좁힙니다. 줄 수 변경, 반복 제안, 한도 소진 시 중단합니다. 저장과 실행을 다시 승인해야 합니다. |
+| 19-14 | gemini를 명시하면 전송 내용과 예상 비용 확인 후 외부에 계획을 한 번 요청합니다. 로컬 모델이 변경안을 만들고 앱이 적용합니다. 별도 외부 대화방에 요청과 답변이 기록됩니다. |
+| 19-15 | stats는 프로젝트 최근 작업 30건에서 종료된 실행 작업의 완료율, 평균 활성 시간, 추론·도구 호출, 검증·재검증 완료 건수를 표시합니다. 생성 작업도 완료율에 포함됩니다. |
+
+파일별 저장은 순차적으로 수행합니다. 중간에 실패하면 이번 회차에서 저장한 파일을 역순으로 복원합니다. 외부 수정, 잠금, 프로세스 강제 종료로 복원이 중단될 수 있습니다. 이때 /tasks와 백업을 확인하세요. 명령 실행 거절이나 테스트 실패 시 저장분은 유지됩니다. 변경이 없는 파일까지 다시 쓰지 않도록 필요한 경로만 지정하세요.
+
+코드는 [Manager.dispatch](ra_free/agent/manager.py)에서 시작합니다. [일괄 변경과 복원](ra_free/agent/batch.py), [생성과 취소](ra_free/agent/creation.py), [의존성·Git·통계](ra_free/agent/insights.py), [외부 계획](ra_free/agent/advisor.py)으로 나뉩니다.

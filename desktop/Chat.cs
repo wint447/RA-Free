@@ -65,6 +65,7 @@ public class Reply {
 
 // Python 브리지가 한 줄씩 보내는 스트리밍 이벤트
 public class Packet {
+    public Estimate estimate;
     public string type, request_id, content, finish_reason, code, message, model, name, label, status, detail, diff;
     public Source[] sources;
     public long preview_id;
@@ -754,7 +755,10 @@ class Chat : Form {
                     log.Write(item.message+"\n",item.state=="FAILED" || item.state=="PARTIAL" ? Bad : Ink,true);
                 } else if (item.type=="AGENT_REVIEW") {
                     bool ok=false;
-                    if (item.name=="EDIT") {
+                    if (item.name=="EXTERNAL" && item.estimate!=null) {
+                        using (var dialog=new ExternalConfirm(item.estimate))
+                            ok=dialog.ShowDialog(this)==DialogResult.OK;
+                    } else if (item.name=="EDIT") {
                         var review=new Reply { target=item.target, encoding=item.encoding, diff=item.diff };
                         using (var dialog=new EditConfirm(item.preview_id,review,false,true))
                             ok=dialog.ShowDialog(this)==DialogResult.OK;
@@ -786,7 +790,7 @@ class Chat : Form {
         input.Clear();
         log.Write("> "+text+"\n",Muted,true);
         if (name=="/help") log.Write("  /model              모델 목록 보기\n  /model 번호·이름    모델 변경\n"
-            +"  /model reset        .env 기본 모델로 되돌리기\n  /limit              토큰 한도 보기\n  /limit 8192 1024    전체·답변 한도 변경 (reset: 기본값)\n  /cost               외부 AI 사용량과 추정 비용 보기\n  /budget 5           외부 AI 월 예산을 5달러로 제한 (off: 해제)\n  /plan 목표         읽기 전용 계획\n  /agent 목표        계획·승인·수정·검증\n  /tasks             프로젝트 작업 조회\n  /resume 번호       중단 작업 확인 및 재개\n  /run               테스트·검사·빌드 명령 목록\n  /diagnose          최근 실패를 로컬 모델로 분석\n  /undo [번호]        복원 목록 또는 지정한 변경안 복원 검토\n  /apply 번호         변경안 검토 후 승인하면 저장\n  /check 번호         변경안의 원본 변경 여부 검사\n  /tools              모델이 쓰는 도구 보기 (on, off, off 이름)\n  대화 이력은 최근 100회까지 표시합니다.\n\n",Muted,true);
+            +"  /model reset        .env 기본 모델로 되돌리기\n  /limit              토큰 한도 보기\n  /limit 8192 1024    전체·답변 한도 변경 (reset: 기본값)\n  /cost               외부 AI 사용량과 추정 비용 보기\n  /budget 5           외부 AI 월 예산을 5달러로 제한 (off: 해제)\n  /plan 목표         읽기 전용 계획\n  /agent 목표        계획·승인·수정·검증\n  /agent create 경로 [내용 지시]   새 파일 생성\n  /agent mkdir 경로   새 폴더 생성\n  /agent a.py 2줄, b.py 4줄 변경 목표   여러 파일 수정\n  /agent deps 경로    직접 참조 조회\n  /agent git          Git 상태 확인\n  /agent undo 번호    작업 단위 복원\n  /agent gemini 목표  외부 계획 승인 후 로컬 수정\n  /agent stats        작업 성능 요약\n  /tasks             프로젝트 작업 조회\n  /resume 번호       중단 작업 확인 및 재개\n  /run               테스트·검사·빌드 명령 목록\n  /diagnose          최근 실패를 로컬 모델로 분석\n  /undo [번호]        복원 목록 또는 지정한 변경안 복원 검토\n  /apply 번호         변경안 검토 후 승인하면 저장\n  /check 번호         변경안의 원본 변경 여부 검사\n  /tools              모델이 쓰는 도구 보기 (on, off, off 이름)\n  대화 이력은 최근 100회까지 표시합니다.\n\n",Muted,true);
         else if (name=="/cost") await ShowCost(new { action="cost" });
         else if (name=="/budget") await BudgetCommand(value);
         else if (name=="/agent" || name=="/plan" || name=="/tasks" || name=="/resume") await AgentCommand(name,value);
