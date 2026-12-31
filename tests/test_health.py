@@ -23,6 +23,9 @@ class HealthTests(unittest.TestCase):
         base = Path(self.enterContext(TemporaryDirectory(ignore_cleanup_errors=True)))
         self.enterContext(patch("ra_free.diagnostics.LOG_DIR", base / "logs"))
         self.enterContext(patch.dict(os.environ, {"OLLAMA_MODEL": "demo"}, clear=True))
+        # PC마다 다른 사양 대신 정상 결과를 고정한다.
+        self.enterContext(patch("ra_free.environment.machine", return_value=[
+            health.row(name, "ok", "") for name in ("Windows", "메모리", "그래픽카드", "저장 공간")]))
         self.db = base / "test.db"
 
     # 진단을 실행해 이름별 상태로 바꾼다.
@@ -34,9 +37,12 @@ class HealthTests(unittest.TestCase):
 
     # 모두 준비되면 정상이고 선택 가능한 모델만 목록에 넣는다.
     def test_ready(self):
-        result, states = self.check([model("demo:latest"), model(health.VECTOR_MODEL, False)])
+        with patch("ra_free.environment.Path.home", side_effect=RuntimeError):
+            result, states = self.check([model("demo:latest"), model(health.VECTOR_MODEL, False)])
         self.assertEqual(states, {"Ollama": "ok", "대화 모델": "ok", "검색용 모델": "ok", "대화 저장소": "ok",
-                                  "프로젝트 색인": "warn", "외부 AI": "ok"})
+                                  "프로젝트 색인": "warn", "Windows": "ok", "메모리": "ok", "그래픽카드": "ok",
+                                  "저장 공간": "ok", "외부 AI": "ok"})
+        self.assertEqual(result["setup"]["storage"], "위치 확인 불가")
         self.assertEqual((result["model"], result["names"]), ("demo:latest", ["demo:latest"]))
 
     # 선택한 모델이 없으면 실패, 검색용 모델이 없으면 주의로 구분한다.

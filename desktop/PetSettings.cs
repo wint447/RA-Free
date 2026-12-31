@@ -10,21 +10,22 @@ using System.Windows.Markup;
 using System.Windows.Media;
 
 // 캐릭터 설정, 로컬 모델 선택과 연결 상태를 한곳에 모은 창
-sealed class PetSettings : Window {
+sealed partial class PetSettings : Window {
     static readonly string[] Names={"walk","lock","top","fullscreen"};
     readonly PetOptions options;
     readonly FrameworkElement view;
     readonly ComboBox sizes, models;
     readonly StackPanel checks;
     readonly TextBlock result;
-    readonly Button again;
+    readonly Button again, report;
+    string summary;
     readonly PetSetup setup;
     bool filling, busy;
 
     // 바뀐 설정은 저장 버튼 없이 캐릭터에 바로 전달한다.
     public PetSettings(PetOptions current,Action<string> flip,Action<int> resize,Action<string> act) {
         options=current;
-        Title="AIPet 설정";
+        Title="AIPet 설정 · "+typeof(PetSettings).Assembly.GetName().Version.ToString(3);
         Width=470;
         Height=700;
         Topmost=true;
@@ -50,9 +51,14 @@ sealed class PetSettings : Window {
         models.SelectionChanged+=async (s,e)=>{ if(!filling && models.SelectedItem!=null) await Choose((string)models.SelectedItem); };
         ((Button)view.FindName("Swap")).Click+=(s,e)=>act("캐릭터 바꾸기");
         ((Button)view.FindName("Moves")).Click+=(s,e)=>act("동작 보기");
+        report=(Button)view.FindName("Report");
+        report.IsEnabled=false;
+        report.Click+=(s,e)=>Export();
         again.Click+=async (s,e)=>await Inspect();
         ((Button)view.FindName("Logs")).Click+=(s,e)=>OpenLogs();
+        BindVectors();
         setup=new PetSetup(Inspect);
+        Closing+=(s,e)=>{ if(Managing) e.Cancel=true; };
         ((StackPanel)view.FindName("Setup")).Children.Add(setup);
         PetSetup.Changed+=Refresh;
         Closed+=(s,e)=>{ PetSetup.Changed-=Refresh; setup.Stop(); };
@@ -76,13 +82,19 @@ sealed class PetSettings : Window {
 
     // Python 엔진으로 연결 상태를 검사해 항목별로 표시한다.
     async Task Inspect() {
-        if(busy) return;
+        if(busy || Managing) return;
         busy=true;
-        again.IsEnabled=models.IsEnabled=false;
+        report.IsEnabled=again.IsEnabled=models.IsEnabled=false;
         result.Text="검사하는 중…";
         try {
             var reply=await Task.Run(()=>PetEngine.Call(new { action="health" }));
             checks.Children.Clear();
+            // 세부 설명은 경로와 모델 이름을 포함할 수 있어 내보내지 않는다.
+            var mode=PetPaths.Installed ? "installed" : PetPaths.Packaged ? "portable" : "dev";
+            summary=Title+" ("+mode+")\r\n"+String.Join("\r\n",(reply.checks ?? new PetCheck[0])
+                .Select(x=>x.name+" · "+x.state+(String.IsNullOrEmpty(x.code) ? "" : " · "+x.code)));
+            report.IsEnabled=true;
+            Add("AIPet","ok",typeof(PetSettings).Assembly.GetName().Version.ToString(3));
             foreach(var item in reply.checks ?? new PetCheck[0]) Add(item.name,item.state,item.detail);
             filling=true;
             models.Items.Clear();
@@ -90,11 +102,17 @@ sealed class PetSettings : Window {
             models.SelectedItem=reply.model;
             filling=false;
             setup.Display(reply.setup);
+            Storage(reply.setup);
+            await RefreshVectors(reply.setup);
             int bad=(reply.checks ?? new PetCheck[0]).Count(x=>x.state=="fail");
             result.Text=(bad==0 ? "정상" : "문제 "+bad+"건")+"  ·  "+DateTime.Now.ToString("HH:mm:ss");
         } catch(Exception ex) {
+            vectors.IsEnabled=false;
+            vectorStatus.Text="연결을 확인한 뒤 다시 검사하세요.";
             checks.Children.Clear();
             Add("Python 엔진","fail",Bubble.Reason(ex));
+            summary=Title+" ("+(PetPaths.Installed ? "installed" : PetPaths.Packaged ? "portable" : "dev")+")\r\nPython 엔진 · fail · BRIDGE_ERROR";
+            report.IsEnabled=true;
             result.Text="검사 실패";
         }
         busy=false;
@@ -104,7 +122,7 @@ sealed class PetSettings : Window {
 
     // 고른 모델을 저장하고 실제로 반영됐는지 다시 검사한다.
     async Task Choose(string name) {
-        if(busy) return;
+        if(busy || Managing) return;
         busy=true;
         models.IsEnabled=again.IsEnabled=false;
         result.Text="모델 바꾸는 중…";
@@ -126,6 +144,18 @@ sealed class PetSettings : Window {
         row.Children.Add(new TextBlock { Text=name,Width=92,Foreground=Brushes.Black });
         row.Children.Add(new TextBlock { Text=detail,TextWrapping=TextWrapping.Wrap,Foreground=Brushes.DimGray });
         checks.Children.Add(row);
+    }
+
+    // 화면에서 본 검사 이름과 결과만 미리 보고 로컬 텍스트 파일로 저장한다.
+    void Export() {
+        if(String.IsNullOrEmpty(summary)) return;
+        if(MessageBox.Show(this,summary+"\n\n이 내용만 파일에 저장할까요?", "진단 보고서 미리보기",
+            MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+        var dialog=new Microsoft.Win32.SaveFileDialog { FileName="AIPet-report.txt",Filter="텍스트 파일|*.txt" };
+        if(dialog.ShowDialog(this)!=true) return;
+        try { File.WriteAllText(dialog.FileName,summary,System.Text.Encoding.UTF8); result.Text="저장 완료"; }
+        catch(IOException) { result.Text="저장 실패"; }
+        catch(UnauthorizedAccessException) { result.Text="쓰기 권한 없음"; }
     }
 
     // 진단 로그 폴더를 연다.

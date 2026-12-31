@@ -103,6 +103,7 @@ sealed class Installer {
     const string List="AIPet.files", Mark="AIPet.version", Kept="AIPet.snapshot", Mode="AIPet.mode", Exe="AIPet.exe";
     public readonly Places Places;
     public readonly string Version;
+    public bool RegistrationFailed { get; private set; }
     readonly Action<string> report;
 
     // 이 실행 파일에 담긴 버전과 진행 안내를 받을 곳을 준비한다.
@@ -239,7 +240,7 @@ sealed class Installer {
     }
 
     // 필요한 공간이 없으면 아무것도 바꾸기 전에 알린다.
-    static void Space(string folder,long need) {
+    public static void Space(string folder,long need) {
         long free=new DriveInfo(Path.GetPathRoot(folder)).AvailableFreeSpace;
         if(free<need) throw new SetupError(Path.GetPathRoot(folder)+" 드라이브의 공간이 부족합니다. "+Megabytes(need)+"가 필요하지만 "+Megabytes(free)+"만 남았습니다.");
     }
@@ -366,7 +367,10 @@ sealed class Installer {
         }
         report("바로가기와 제거 정보를 등록하는 중…");
         try { Register(target,choice); }
-        catch(Exception ex) { return "설치했지만 바로가기나 제거 정보를 등록하지 못했습니다. ("+ex.GetType().Name+")"+moved; }
+        catch(Exception ex) {
+            RegistrationFailed=true;
+            return "프로그램 파일은 설치했지만 Windows 등록이 끝나지 않았습니다. 계정 권한을 확인하고 같은 위치에 다시 설치하세요. ("+ex.GetType().Name+")"+moved;
+        }
         return (update ? Version+" 버전으로 업데이트했습니다." : "AIPet을 설치했습니다.")+moved;
     }
 
@@ -508,7 +512,7 @@ sealed class SetupWindow : Window {
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
         string found=folder ?? installer.Registered();
         target=found ?? places.Program;
-        Title=install ? "AIPet 설치" : "AIPet 제거";
+        Title=(install ? "AIPet 설치 · " : "AIPet 제거 · ")+installer.Version;
         Find<UIElement>("InstallPage").Visibility=install ? Visibility.Visible : Visibility.Collapsed;
         Find<UIElement>("RemovePage").Visibility=install ? Visibility.Collapsed : Visibility.Visible;
         if(install) ShowInstall(places); else ShowRemove(places);
@@ -609,7 +613,7 @@ sealed class SetupWindow : Window {
     void Finish(string text) {
         Find<UIElement>("InstallPage").Visibility=Find<UIElement>("RemovePage").Visibility=Visibility.Collapsed;
         Find<UIElement>("Lead").Visibility=Visibility.Collapsed;
-        Find<TextBlock>("Heading").Text="완료";
+        Find<TextBlock>("Heading").Text=installer.RegistrationFailed ? "Windows 등록 실패" : "완료";
         Dispatcher.BeginInvoke(new Action(()=>Find<TextBlock>("Status").Text=text));
         Find<Button>("Main").Content="AIPet 실행";
         Find<Button>("Main").Visibility=done ? Visibility.Visible : Visibility.Collapsed;
@@ -642,6 +646,11 @@ static class Setup {
         foreach(string file in Directory.GetFiles(Path.GetTempPath(),"AIPet-Uninstall-*.exe")) try { File.Delete(file); } catch(Exception) {}
         string self=Assembly.GetExecutingAssembly().Location, copy=Path.Combine(Path.GetTempPath(),"AIPet-Uninstall-"+Guid.NewGuid().ToString("N")+".exe");
         if(!String.Equals(Path.GetDirectoryName(self),folder,StringComparison.OrdinalIgnoreCase)) return false;
+        try { Installer.Space(Path.GetTempPath(),new FileInfo(self).Length+1000000); }
+        catch(SetupError ex) {
+            if(!args.Contains("/silent")) MessageBox.Show(ex.Message,"AIPet");
+            Environment.Exit(1);
+        }
         File.Copy(self,copy);
         string line=String.Join(" ",args.Concat(new[]{"/dir="+folder}).Select(x=>"\""+x+"\""));
         using(Process.Start(new ProcessStartInfo(copy,line) { UseShellExecute=false,WorkingDirectory=Path.GetTempPath() })) {}
@@ -681,6 +690,7 @@ static class Setup {
                     if(args.Contains("/autostart")) choice.Login=true;
                     if(args.Contains("/nodesktop")) choice.Desktop=false;
                     text=installer.Install(choice);
+                    if(installer.RegistrationFailed) code=5;
                 } else if(args.Contains("/rollback")) text=installer.Back(target);
                 else if(args.Contains("/uninstall")) text=installer.Remove(target,args.Contains("/purge"));
                 else throw new SetupError("/uninstall 또는 /rollback을 지정하세요.");

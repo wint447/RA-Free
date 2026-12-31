@@ -153,6 +153,9 @@ def take(source, data):
         if rows != fingerprint(source / NAME):
             raise ValueError("가져온 내용이 원본과 다릅니다. 포터블판을 종료하고 다시 시도하세요.")
         for file in setting_files(source):
+            # 포터블판과 설치판이 같은 외장 모델 폴더를 동시에 관리하지 않게 한다.
+            if file.name == "aipet-model-location.txt":
+                continue
             if not (data / file.name).exists():
                 shutil.copy2(file, data / file.name)
         for name in ("skins", "backups/edits"):

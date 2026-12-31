@@ -36,6 +36,18 @@
         <ComboBox Name="Models" Height="28" VerticalContentAlignment="Center"/>
         <TextBlock Margin="0,7,0,0" FontSize="11.5" Foreground="#6B7280" TextWrapping="Wrap" Text="Ollama에 설치된 대화 모델입니다. 말풍선과 함께 쓰는 설정이며 다음 질문부터 적용됩니다."/>
         <StackPanel Name="Setup" Margin="0,8,0,0"/>
+        <StackPanel Name="Storage" Margin="0,4,0,0"/>
+      </StackPanel>
+    </Border>
+    <Border Style="{StaticResource Card}">
+      <StackPanel>
+        <TextBlock Style="{StaticResource Title}" Text="프로젝트 의미 검색"/>
+        <TextBlock Text="코드나 문서의 표현이 질문과 달라도 관련 내용을 찾습니다. 첫 사용 전이나 외부에서 파일을 수정한 뒤 갱신하세요." TextWrapping="Wrap" Foreground="#4B5563" FontSize="12"/>
+        <DockPanel Margin="0,8,0,4">
+          <Button Name="Vectors" Content="벡터 갱신" DockPanel.Dock="Right" Margin="6,0,0,0" IsEnabled="False"/>
+          <ComboBox Name="VectorProjects" Height="28" VerticalContentAlignment="Center" ToolTip="갱신할 프로젝트를 선택하세요."/>
+        </DockPanel>
+        <TextBlock Name="VectorStatus" FontSize="12" Foreground="#475569" TextWrapping="Wrap" Text="프로젝트 확인 중…"/>
       </StackPanel>
     </Border>
     <Border Style="{StaticResource Card}">
@@ -44,6 +56,7 @@
         <StackPanel Name="Checks"/>
         <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
           <Button Name="Again" Content="다시 검사"/>
+          <Button Name="Report" Content="보고서"/>
           <Button Name="Logs" Content="로그 폴더 열기"/>
           <TextBlock Name="Result" VerticalAlignment="Center" FontSize="11.5" Foreground="#6B7280"/>
         </StackPanel>

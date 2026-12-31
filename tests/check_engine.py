@@ -130,7 +130,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="check-engine-", dir=place.resolve(), ignore_cleanup_errors=True) as folder:
         base = Path(folder)
         program = base / "프로그램"
-        shutil.copytree(ROOT / "dist" / "AIPet-installed", program)
+        shutil.copytree(Path(os.getenv("AIPET_DIST") or ROOT / "dist") / "AIPet-installed", program)
         compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
         subprocess.run([str(compiler), "/nologo", "/codepage:65001", "/utf8output", "/r:Microsoft.CSharp.dll", "/r:System.Core.dll",
                         f"/out:{program / 'EngineFlow.exe'}", str(ROOT / "tests" / "EngineFlow.cs")], check=True)

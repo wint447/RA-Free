@@ -228,6 +228,7 @@ sealed partial class Bubble : Window {
     // 질문을 표시하고 답변 조각을 도착하는 대로 이어 붙인다.
     async Task Ask() {
         string question=input.Text.Trim();
+        if(PetSettings.Managing) { status.Text="모델 관리 중입니다."; return; }
         if(question.Length==0 || busy || loading) return;
         if(setup!=null) {
             KeepSetup();

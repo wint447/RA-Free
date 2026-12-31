@@ -128,6 +128,7 @@ class PetFlow {
         Check(added!=before && add.IsEnabled,"added");
         Check(Read<ComboBox>("projects").SelectedItem.ToString()=="추가 폴더 (1개 파일)","selected "+Read<ComboBox>("projects").SelectedItem);
         Check(messages.Children.OfType<TextBlock>().Last().Text.Contains("파일 1개"),"summary");
+        Check(Read<Grid>("view").FindName("Vectors")==null,"no vector button in bubble");
         Directory.CreateDirectory("취소 폴더");
         work=(Task)register.Invoke(bubble,new object[]{Path.GetFullPath("취소 폴더")});
         Click(Read<Button>("send"));
@@ -158,7 +159,11 @@ class PetFlow {
         Read<TextBox>("input").Text="안녕";
         Click(Read<Button>("send"));
         Check(!Read<bool>("busy") && Read<TextBox>("input").Text=="안녕","blocked before setup");
-        var get=Find(panel,"받기");
+        Check(panel.Children.OfType<TextBlock>().Any(x=>x.Text.Contains("약 3.0 GB")) && panel.Children.OfType<DockPanel>().Count()==5,"plan shown");
+        Click(Find(panel,"나중에"));
+        Check(panel.Children.OfType<DockPanel>().Count()==0 && messages.Children.Contains(panel),"later");
+        Click(Find(panel,"준비 계속하기"));
+        var get=Find(panel,"시작하기");
         Click(get);
         await Wait(()=>panel.Children.OfType<TextBlock>().Any(x=>x.Text.StartsWith("내려받는 중")),"progress");
         Click(get);
@@ -170,7 +175,7 @@ class PetFlow {
         Check(!messages.Children.Contains(panel),"card closed");
         Console.WriteLine("first run download / stop / resume OK");
 
-        File.WriteAllText("models.txt","a:1\nb:1");
+        File.WriteAllText("models.txt","a:1\nb:1\nqwen3-embedding:0.6b");
         await (Task)warm.Invoke(bubble,null);
         panel=Read<StackPanel>("setup");
         panel.Children.OfType<ComboBox>().Single().SelectedItem="b:1";
@@ -187,6 +192,17 @@ class PetFlow {
         await Wait(()=>!models.IsEnabled,"settings saving");
         await Wait(()=>models.IsEnabled,"settings saved");
         Check((string)models.SelectedItem=="a:1","settings change");
+        var content=(FrameworkElement)settings.Content;
+        var vectors=(Button)content.FindName("Vectors");
+        var vectorStatus=(TextBlock)content.FindName("VectorStatus");
+        var projects=(ComboBox)content.FindName("VectorProjects");
+        Check(projects.Items.Count>0,"settings project list");
+        projects.SelectedIndex=0;
+        int before=Read<int>("project");
+        Click(vectors);
+        await Wait(()=>vectorStatus.Text.Contains("갱신 완료"),"settings vectors");
+        Check(Read<int>("project")==before,"chat unchanged");
+        Console.WriteLine("settings vectors OK");
         settings.Close();
         await (Task)warm.Invoke(bubble,null);
         Check(Read<StackPanel>("setup")==null && Read<TextBlock>("status").Text=="준비 완료","choice kept");

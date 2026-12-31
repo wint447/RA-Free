@@ -10,6 +10,7 @@ public class PetReport { public int files; public bool truncated; public string[
 
 // 말풍선에서 프로젝트 폴더를 등록한다.
 sealed partial class Bubble {
+    public int SelectedProject { get { return project; } }
     // 폴더 추가 버튼은 프로젝트 목록을 바꿀 수 있을 때만 누를 수 있다.
     void ConnectAdd() {
         var add=(Button)view.FindName("AddFolder");
@@ -30,14 +31,14 @@ sealed partial class Bubble {
         }
     }
 
-    // 폴더를 등록하고 색인한 뒤 그 프로젝트의 대화로 바꾼다. 중지해도 등록은 남고 다음 질문 때 색인한다.
+    // 선택한 프로젝트를 등록하고 파일을 색인한다.
     async Task Register(string path) {
-        if(busy || loading || closing) return;
+        if(busy || loading || closing || PetSettings.Managing) return;
         // 색인 중에는 초기화와 대화 전환을 막고 중지만 받는다.
         busy=Working=loading=true;
         projects.IsEnabled=fresh.IsEnabled=false;
         send.Content="중지";
-        phase="폴더 등록 중…";
+        phase= "폴더 등록 중…";
         Feel("think");
         watch.Restart();
         clock.Start();
@@ -46,7 +47,8 @@ sealed partial class Bubble {
         string failure=null;
         var worker=active=new PetEngine();
         try {
-            await worker.Run(new { action="reindex",path },item=>{
+            var request=new { action="reindex",path };
+            await worker.Run(request,item=>{
                 if(item.type=="START") id=item.project_id;
                 else if(item.type=="INDEX_PROGRESS") phase="파일 색인 "+item.done+"/"+item.total;
                 else if(item.type=="COMPLETED") report=item.report;

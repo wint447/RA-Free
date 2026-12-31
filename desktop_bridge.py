@@ -143,6 +143,9 @@ def handle_records(req, db):
 
 
 def handle(req, db=DB):
+    if req["action"] == "model_storage":
+        from ra_free.model_storage import operate
+        return operate(req, db)
     if req["action"] == "records":
         return handle_records(req, db)
     if req["action"] in ("projects", "index"):

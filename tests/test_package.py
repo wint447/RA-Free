@@ -17,6 +17,42 @@ class PackageTests(unittest.TestCase):
     def setUp(self):
         self.base = Path(self.enterContext(TemporaryDirectory()))
 
+    def test_publish(self):
+        source = self.base / "private"
+        source.mkdir()
+        package = source / "test.exe"
+        package.write_bytes(b"new")
+        target = self.base / package.name
+        target.write_bytes(b"old")
+        with self.assertRaises(SystemExit):
+            build.publish(package, self.base, "invalid")
+        self.assertEqual(target.read_bytes(), b"old")
+        build.publish(package, self.base, build.sha256(b"new").hexdigest())
+        self.assertEqual(target.read_bytes(), b"new")
+        self.assertTrue(package.exists())
+        self.assertFalse(list(self.base.glob(".publish-*")))
+
+    def test_release_audit(self):
+        source = self.base / "release"
+        source.mkdir()
+        package = self.base / "a.zip"
+        config = source / "app.ini"
+        config.write_text("mode=installed")
+        build.archive(source, package, "AIPet")
+        build.audit(package, source)
+        config.write_text("mode=portable")
+        with self.assertRaises(SystemExit):
+            build.audit(package, source)
+        for name, data in ((".env.local", "x"), ("skins/custom.png", "x"), ("data/log.txt", "x"),
+                           ("local.db", "x"), ("secret.ini", "API_KEY=example123456")):
+            file = source / name
+            file.parent.mkdir(exist_ok=True)
+            file.write_text(data)
+            build.archive(source, package, "AIPet")
+            with self.assertRaises(SystemExit, msg=name):
+                build.audit(package, source)
+            file.unlink()
+
     # 실제 소스에서 엔진 파일만 복사된다.
     def test_app_files(self):
         build.copy_app(self.base)

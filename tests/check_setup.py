@@ -42,7 +42,7 @@ def make(base, version, check=None, damage=False):
     work = base / f"{version}-{'damaged' if damage else 'ok'}"
     work.mkdir()
     source = work / "AIPet"
-    shutil.copytree(ROOT / "dist" / "AIPet-installed", source)
+    shutil.copytree(Path(os.getenv("AIPET_DIST") or ROOT / "dist") / "AIPet-installed", source)
     if check is not None:
         (source / "app" / "migrations" / "versions" / "016_later.py").write_text(NEXT.format(number="016", check=check), "utf8")
     package = work / "payload.zip"
@@ -125,7 +125,7 @@ def normal(base, files):
     home = Home(base, "정상")
     try:
         portable = home.root / "포터블"
-        shutil.copytree(ROOT / "dist" / "AIPet-installed", portable)
+        shutil.copytree(Path(os.getenv("AIPET_DIST") or ROOT / "dist") / "AIPet-installed", portable)
         (portable / "AIPet.mode").write_text("portable")
         home.seed(portable, portable / "data", "포터블")
         (portable / "data" / "aipet-options.txt").write_text("size=125", "utf8")

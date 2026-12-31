@@ -26,13 +26,19 @@ sys.path.insert(0,os.environ['PET_TEST_ROOT'])
 import desktop_bridge as b
 b.load_env=lambda:None
 b.ensure_ollama=lambda *a,**kw:None
+def vectors(req,emit,token,db):
+    assert req["project_id"]>0
+    emit(dict(type="START"))
+    emit(dict(type="INDEX_PROGRESS",done=1,total=1))
+    emit(dict(type="COMPLETED",done=1))
+b.update_vectors=vectors
 b.registry.suggest=lambda *a,**kw:None
 import ra_free.engine as engine, ra_free.model_registry as registry
 # models.txt가 있으면 첫 실행처럼 그 안에 적힌 모델만 설치된 것으로 본다.
 def installed(*a,**kw):
     file=Path.cwd()/'models.txt'
     names=file.read_text('utf8').split() if file.exists() else ['demo:latest']
-    return [dict(name=n,size=1,context_length=8192,capabilities=['tools'],selectable=True,reason=None) for n in names]
+    return [dict(name=n,size=1,context_length=8192,capabilities=['tools'],selectable='embedding' not in n,reason=None) for n in names]
 registry.installed=installed
 b.preload=lambda db:dict(model='demo')
 def pull(db,name,report,cancel):
@@ -42,6 +48,8 @@ def pull(db,name,report,cancel):
     (Path.cwd()/'models.txt').write_text(name,'utf8')
     return registry.select(db,name)
 b.model_setup.pull=pull
+# 모델 서버에 연결하지 않고 받을 용량을 고정한다.
+b.model_setup.environment.remote_files=lambda name:{'sha256:demo':3*10**9}
 if "--stream" not in sys.argv:
     import json
     try:
@@ -64,6 +72,6 @@ engine.stream=model
 b.serve_stream(0,sys.stdout.buffer,Path.cwd()/'test.db')
 """,encoding="utf8")
     shutil.copy(root/'tests/PetFlow.cs',p)
-    env=dict(os.environ,PET_TEST_ROOT=str(root),PYTHONPATH=str(root/'.venv/Lib/site-packages'),OLLAMA_MODEL='demo',DB_BACKEND='sqlite')
+    env=dict(os.environ,PET_TEST_ROOT=str(root),PYTHONPATH=str(root/'.venv/Lib/site-packages'),OLLAMA_MODEL='demo',DB_BACKEND='sqlite',OLLAMA_MODELS=str(p/'models'))
     subprocess.run([str(fw/'csc.exe'),'/nologo','/codepage:65001','/r:AIPet.exe','/r:System.Xaml.dll','/r:Microsoft.CSharp.dll','/r:System.Core.dll',*['/r:'+str(fw/'WPF'/name) for name in ['PresentationCore.dll','PresentationFramework.dll','WindowsBase.dll']],'PetFlow.cs'],cwd=p,check=True)
     subprocess.run([str(p/'PetFlow.exe')],cwd=p,env=env,timeout=90,check=True)

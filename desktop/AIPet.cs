@@ -109,7 +109,7 @@ sealed class AIPet : Window {
         ContextMenu=menu;
         Loaded+=(s,e)=>StartPet();
         LocationChanged+=(s,e)=>{if(bubble.IsVisible)bubble.Place();};
-        Closing+=(s,e)=>bubble.Shutdown();
+        Closing+=(s,e)=>{ if(PetSettings.Managing) e.Cancel=true; else bubble.Shutdown(); };
         SystemEvents.DisplaySettingsChanged+=ScreensChanged;
         Closed+=(s,e)=>{watch.Stop();walker.Stop();actor.Stop();SystemEvents.DisplaySettingsChanged-=ScreensChanged;if(tray!=null)tray.Dispose();};
     }
@@ -136,6 +136,8 @@ sealed class AIPet : Window {
         if(bubble.Working) return;
         if(settings==null) {
             settings=new PetSettings(options,Apply,Resize,ActionFor);
+            settings.CurrentProject=()=>bubble.SelectedProject;
+            settings.AllowStorage=()=>!bubble.Occupied && (records==null || !records.Occupied);
             settings.Closed+=(s,e)=>settings=null;
             settings.Show();
         }
@@ -317,7 +319,7 @@ sealed class AIPet : Window {
         var menu=new Forms.ContextMenuStrip();
         foreach(var label in Labels)
             menu.Items.Add(label,null,(s,e)=>ActionFor(label));
-        tray=new Forms.NotifyIcon { Icon=System.Drawing.SystemIcons.Application,Text="AIPet",ContextMenuStrip=menu,Visible=true };
+        tray=new Forms.NotifyIcon { Icon=System.Drawing.Icon.ExtractAssociatedIcon(typeof(PetPaths).Assembly.Location) ?? System.Drawing.SystemIcons.Application,Text="AIPet",ContextMenuStrip=menu,Visible=true };
         menu.Opening+=(s,e)=>{ foreach(Forms.ToolStripMenuItem item in menu.Items) item.Checked=Checked(item.Text); };
         tray.DoubleClick+=(s,e)=>Talk();
         if(options["walk"]) walker.Wait();
@@ -326,7 +328,7 @@ sealed class AIPet : Window {
 
     // 설치 프로그램의 종료 요청은 진행 중인 일이 없을 때만 따른다. 거절하면 설치 프로그램이 안내한다.
     void Quit() {
-        if(!bubble.Occupied && !PetSetup.Downloading && (records==null || !records.Occupied)) Close();
+        if(!PetSettings.Managing && !bubble.Occupied && !PetSetup.Downloading && (records==null || !records.Occupied)) Close();
     }
 
     // 같은 폴더의 캐릭터라도 보이지 않는 다른 데스크톱에 떠 있으면 중복으로 보지 않는다.

@@ -33,6 +33,9 @@ class SetupTests(unittest.TestCase):
         self.enterContext(patch("ra_free.diagnostics.LOG_DIR", base / "logs"))
         self.enterContext(patch.dict(os.environ, {"RA_KEEP_ALIVE": "10m"}, clear=True))
         self.db = base / "test.db"
+        # 모델 서버와 실제 모델 폴더를 보지 않게 한다.
+        os.environ["OLLAMA_MODELS"] = str(base / "store")
+        self.sizes = self.enterContext(patch("ra_free.environment.remote_files", return_value={"sha256:a": 700}))
         self.ollama = FakeOllama()
         self.addCleanup(self.ollama.stop)
         port = self.ollama.server_port
@@ -67,7 +70,19 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(events[0]["setup"]["state"], state)
             self.assertEqual(len(events[0]["setup"]["choices"]), len(rows))
             self.assertEqual(events[0]["setup"]["offers"][0]["name"], NAME)
+            # PC 점검과 인터넷 확인은 새로 받아야 할 때만 한다.
+            self.assertEqual("plan" in events[0]["setup"], state == "download")
+            self.assertEqual(self.sizes.called, state == "download")
+        self.assertEqual(events[0]["setup"]["plan"]["size"], 700)
+        json.dumps(events)
         self.assertEqual(local_model(self.db)[0], "")
+
+    # 다른 모델이 함께 있어도 검증한 기본 모델이 있으면 묻지 않고 사용한다.
+    def test_default_model_is_ready(self):
+        self.ollama.models = [model("a:1b"), model(NAME)]
+        events = self.guide()
+        self.assertEqual((events[0]["setup"]["state"], events[-1]["type"]), ("selected", "PRELOAD_READY"))
+        self.assertEqual(local_model(self.db), (NAME, "saved"))
 
     # .env나 저장된 이름이 설치되지 않았으면 다른 모델로 몰래 바꾸지 않는다.
     def test_missing_choice_is_not_replaced(self):
@@ -138,10 +153,44 @@ class SetupTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "디스크 공간"):
                 self.pull([])
             self.assertEqual(self.ollama.bodies, [])
-            (folder / "blobs" / "sha256-a-partial").write_bytes(b"x" * 600)
-            model_setup.check_space(1000)
+            (folder / "blobs" / "sha256-a-partial").write_bytes(b"x" * 1000)
+            (folder / "blobs" / "sha256-a-partial-0").write_text('{"N":0,"Offset":0,"Size":1000,"Completed":600}', "utf8")
+            self.sizes.return_value = {"sha256:a": 1000}
+            model_setup.check_space(NAME, 1000)
+            self.sizes.return_value = {"sha256:a": 1200}
             with self.assertRaises(ValueError):
-                model_setup.check_space(1200)
+                model_setup.check_space(NAME, 1200)
+
+    def test_embedding_pull_preserves_chat(self):
+        search = model_setup.VECTOR_MODEL
+        self.ollama.models = [model(NAME)]
+        bridge.registry.select(self.db, NAME)
+        def offers():
+            return [m["name"] for m in bridge.handle(dict(action="health"), self.db)["setup"]["offers"]]
+        self.assertIn(search, offers())
+        self.ollama.models.append(dict(model(search), capabilities=["embedding"]))
+        self.pull([dict(status="success")], name=search)
+        self.assertEqual(local_model(self.db)[0], NAME)
+        self.assertNotIn(search, offers())
+
+    def test_download_size_consistency(self):
+        env = model_setup.environment
+        blobs = env.model_folder() / "blobs"
+        blobs.mkdir(parents=True)
+        (blobs / "sha256-other-partial-0").write_text('{"Completed":600}', "utf8")
+        with patch.object(env, "free_space", return_value=500), patch.object(env, "machine", return_value=[]):
+            self.sizes.return_value = {"sha256:a": 1000}
+            self.assertEqual(env.plan(NAME, 1000)["size"], 1000)
+            with self.assertRaises(ValueError):
+                model_setup.check_space(NAME, 1000)
+            (blobs / "sha256-b").write_bytes(bytes(600))
+            self.sizes.return_value = {"sha256:a": 400, "sha256:b": 600}
+            self.assertEqual(env.plan(NAME, 1000)["size"], 400)
+            model_setup.check_space(NAME, 1000)
+            self.sizes.side_effect = OSError()
+            self.assertEqual(env.plan(NAME, 1000)["size"], 1000)
+            with self.assertRaises(ValueError):
+                model_setup.check_space(NAME, 1000)
 
     # 응답을 기다리는 중에도 바로 중지하고 연결을 닫는다.
     def test_cancel(self):

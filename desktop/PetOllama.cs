@@ -11,10 +11,10 @@ using System.Threading;
 using Microsoft.Win32;
 
 // 배포판이 사용할 Ollama를 정한다. 설치된 Ollama를 먼저 쓰고, 없을 때만 내장 엔진을 시작하고 종료한다.
-static class PetOllama {
+static partial class PetOllama {
     static readonly object gate=new object();
     static readonly List<DateTime> crashes=new List<DateTime>();
-    static readonly string[] Needs={"preload","stream","agent","pull","health","models"};
+    static readonly string[] Needs={"preload","stream","agent","pull","vectors","health","models"};
     static Process engine;
     static IntPtr job;
     static int port;
@@ -37,7 +37,7 @@ static class PetOllama {
     static string Own { get { return Path.Combine(PetPaths.Program,@"ollama\ollama.exe"); } }
 
     // 내장 엔진으로 받은 모델을 보관하는 폴더
-    static string Models { get { return PetPaths.File("models"); } }
+    static string Models { get { return pending ?? Configured(); } }
 
     // Ollama의 기본 포트. 시험에서만 환경 변수로 바꾸며 그때는 설치된 Ollama를 시작하지 않는다.
     static int Usual { get { int value; return int.TryParse(Environment.GetEnvironmentVariable("AIPET_OLLAMA_PORT"),out value) ? value : 11434; } }
@@ -76,7 +76,7 @@ static class PetOllama {
         }
         if(mode=="shared" && Probe(port)) return;
         // 내장 엔진으로 모델을 받아 둔 PC에서는 나중에 Ollama를 설치해도 받은 모델을 계속 쓴다.
-        if(!File.Exists(Own) || !Downloaded()) {
+        if(!File.Exists(Location) && (!File.Exists(Own) || !Downloaded())) {
             foreach(int item in new[]{Custom(),Usual}) if(item>0 && Share(item)) return;
             string app=Busy(Usual) || Environment.GetEnvironmentVariable("AIPET_OLLAMA_PORT")!=null ? null : Installed();
             if(app!=null && Open(app)) return;
@@ -168,6 +168,7 @@ static class PetOllama {
         string home=PetPaths.File("ollama");
         try {
             Directory.CreateDirectory(home);
+            if(File.Exists(Location) && pending==null && !Valid(Models)) return false;
             Directory.CreateDirectory(Models);
             var start=new ProcessStartInfo(Own,"serve") { UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=home,RedirectStandardOutput=true,RedirectStandardError=true };
             var values=start.EnvironmentVariables;

@@ -3,6 +3,7 @@ import argparse
 from hashlib import sha256
 import json
 import os
+import re
 from io import BufferedReader, RawIOBase
 from pathlib import Path
 import shutil
@@ -12,6 +13,7 @@ import tempfile
 import tomllib
 from urllib.request import Request, urlopen
 import zipfile
+from uuid import uuid4
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -29,6 +31,7 @@ def check_exe(root=ROOT):
     exe = root / "AIPet.exe"
     sources = [file for pattern in ("AIPet.cs", "Bubble.*", "Pet*", "Reader.xaml", "Review.xaml", "Settings.xaml", "Records.xaml")
                for file in (root / "desktop").glob(pattern)]
+    sources.extend(p for p in (root / "packaging/AIPet.ico", root / "pyproject.toml") if p.exists())
     if not exe.is_file() or any(file.stat().st_mtime > exe.stat().st_mtime for file in sources):
         raise SystemExit("AIPet.exe가 없거나 화면 소스보다 오래됐습니다. desktop\\build-aipet.ps1을 먼저 실행하세요.")
     return exe
@@ -182,6 +185,45 @@ def archive(folder, file, name, level=9):
                 out.write(item, Path(name) / item.relative_to(folder))
 
 
+# 배포 ZIP을 다시 열어 파일명, 민감한 설정, 원본과의 일치 여부를 검사한다.
+def audit(package, folder):
+    expected = {"AIPet/" + p.relative_to(folder).as_posix(): p for p in folder.rglob("*") if p.is_file()}
+    secrets = re.compile(rb"""(?im)^\s*['"]?(?:[a-z0-9_]*api_key|db_password|postgres_password|access_token)['"]?\s*[:=]\s*['"]?[a-z0-9_./+=!-]{8,}['"]?\s*$""")
+    with zipfile.ZipFile(package) as bundle:
+        names = bundle.namelist()
+        if len(names) != len(set(n.casefold() for n in names)) or set(names) != set(expected):
+            raise SystemExit("배포 파일 목록이 일치하지 않습니다.")
+        for name in names:
+            path = Path(name.lower())
+            if (path.name.startswith(".env") or path.suffix in {".db", ".sqlite", ".sqlite3", ".log", ".bak", ".key"}
+                    or (path.suffix == ".pem" and path.as_posix() != "aipet/lib/certifi/cacert.pem")
+                    or path.name.endswith((".db-wal", ".db-shm", ".log.1"))
+                    or path.name == "aipet.png" or set(path.parts) & {"logs", "skins", "backups"}
+                    or path.parts[1] == "data"):
+                raise SystemExit(f"개인 파일이 배포 대상에 있습니다: {name}")
+            data = bundle.read(name)
+            if re.search(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----", data) and path.suffix == ".pem":
+                raise SystemExit(f"개인 키가 포함된 파일입니다: {name}")
+            if data != expected[name].read_bytes():
+                raise SystemExit(f"압축 전후 내용이 다릅니다: {name}")
+            if path.suffix in {".ini", ".py", ".txt", ".toml", ".json", ".yaml", ".yml"} and secrets.search(data):
+                raise SystemExit(f"인증 정보로 보이는 설정이 있습니다: {name}")
+
+
+# 구성품 버전, 공식 원본과 고지문 경로를 함께 남긴다.
+def inventory(folder, version):
+    required = ["runtime/LICENSE.txt", "ollama/LICENSE.txt", "ollama/lib/ollama/LLAMA_CPP_LICENSE",
+                "ollama/lib/ollama/LLAMA_CPP_VENDORS_LICENSE"]
+    for name in required:
+        if not (folder / name).is_file():
+            raise SystemExit(f"필수 고지문 누락: {name}")
+    lines = [f"AIPet {version}", f"Python {PYTHON}", f"Ollama {ENGINE}", *required,
+             "", "Python packages (PyPI) / licenses in lib/*.dist-info"]
+    lines += [line for line in (HERE / "requirements.txt").read_text("utf8").splitlines() if "==" in line]
+    lines += ["", "Ollama files / SHA-256", (HERE / "ollama.files").read_text("ascii")]
+    (folder / "COMPONENTS.txt").write_text("\n".join(lines), encoding="utf8")
+
+
 # Windows에 포함된 컴파일러로 설치 화면을 만든다. payload를 주면 설치용, 없으면 제거용이다.
 def compile_setup(target, version, work, payload=None):
     framework = Path(os.environ["WINDIR"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319"
@@ -192,11 +234,28 @@ def compile_setup(target, version, work, payload=None):
     if payload:
         resources |= {"payload": payload, "digest": work / "digest"}
         resources["digest"].write_text(sha256(payload.read_bytes()).hexdigest(), encoding="ascii")
-    job = subprocess.run([str(framework / "csc.exe"), "/nologo", "/utf8output", "/target:winexe", "/optimize+", "/codepage:65001", f"/out:{target}",
+    info = work / "Version.cs"
+    info.write_text(f'[assembly:System.Reflection.AssemblyVersion("{version}.0")]', encoding="ascii")
+    job = subprocess.run([str(framework / "csc.exe"), f"/win32icon:{HERE / 'AIPet.ico'}", "/nologo", "/utf8output", "/target:winexe", "/optimize+", "/codepage:65001", f"/out:{target}",
                           *(f"/reference:{framework / name}" for name in names),
-                          *(f"/resource:{file},{name}" for name, file in resources.items()), str(HERE / "Setup.cs")], capture_output=True)
+                          *(f"/resource:{file},{name}" for name, file in resources.items()), str(HERE / "Setup.cs"), str(info)], capture_output=True)
     if job.returncode:
         raise SystemExit("설치 프로그램 빌드 실패\n" + job.stdout.decode("utf8", "replace"))
+
+
+def publish(package, dist, digest):
+    """Windows 임시 폴더의 전용 권한이 따라오지 않도록 배포 위치에서 새 파일을 만든다."""
+    target = dist / package.name
+    staging = dist / f".publish-{uuid4().hex}.tmp"
+    output = staging.open("xb")
+    try:
+        with output, package.open("rb") as source:
+            shutil.copyfileobj(source, output)
+        if sha256(staging.read_bytes()).hexdigest() != digest:
+            raise SystemExit("배포 사본의 SHA-256이 일치하지 않습니다.")
+        os.replace(staging, target)
+    finally:
+        staging.unlink(missing_ok=True)
 
 
 # 배포 종류를 받아 임시 폴더에서 완성하고 검사를 통과한 결과만 dist에 놓는다.
@@ -205,7 +264,7 @@ def main():
     parser.add_argument("--mode", choices=("portable", "installed"), default="portable")
     mode = parser.parse_args().mode
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf8"))["project"]["version"]
-    dist = ROOT / "dist"
+    dist = Path(os.getenv("AIPET_DIST") or ROOT / "dist").resolve()
     dist.mkdir(exist_ok=True)
     name = "AIPet-" + mode
     with tempfile.TemporaryDirectory(dir=dist, prefix="work-", ignore_cleanup_errors=True) as work:
@@ -216,7 +275,9 @@ def main():
         package = Path(work) / f"AIPet-{version}-{mode}.zip"
         if mode == "installed":
             compile_setup(fresh / "AIPet-Uninstall.exe", version, Path(work))
+        inventory(fresh, version)
         archive(fresh, package, "AIPet")
+        audit(package, fresh)
         if mode == "installed":
             payload, package = package, Path(work) / f"AIPet-Setup-{version}.exe"
             compile_setup(package, version, Path(work), payload)
@@ -224,7 +285,8 @@ def main():
         digest = sha256(package.read_bytes()).hexdigest()
         packed = package.stat().st_size
         replace(fresh, dist / name)
-        os.replace(package, dist / package.name)
+        publish(package, dist, digest)
+        (dist / (package.name + ".sha256")).write_text(f"{digest}  {package.name}\n", encoding="ascii")
     print(f"폴더    {dist / name}  ({size / 1e6:.0f} MB)")
     print(f"파일    {dist / package.name}  ({packed / 1e6:.0f} MB)")
     print(f"SHA-256 {digest}")

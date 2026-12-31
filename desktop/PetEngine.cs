@@ -9,7 +9,7 @@ using System.Web.Script.Serialization;
 public class PetSource { public string path; public int start, end; }
 public class PetTurn { public long id; public string prompt, answer; public PetSource[] sources; }
 // 연결 진단 한 건의 상태와 안내
-public class PetCheck { public string name, state, detail; }
+public class PetCheck { public string name, state, detail, code; }
 public class PetReply { public PetSetupInfo setup; public string error, model, content; public string[] names; public PetCheck[] checks; public PetTurn[] rows; public PetProject[] projects; public PetMemory[] memories; public PetChat[] chats; }
 // 저장된 기억 한 건과 적용 범위
 public class PetMemory { public long id; public string content, owner; }
