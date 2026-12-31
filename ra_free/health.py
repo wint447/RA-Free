@@ -2,6 +2,7 @@
 from . import external, model_registry as registry, model_setup
 from .database import DB, backend, db_engine, repository
 from .diagnostics import classify, event
+from .ollama_endpoint import mode
 from .providers import local_model
 from .rag import index as rag
 from .rag.embeddings import MODEL as VECTOR_MODEL
@@ -41,9 +42,12 @@ def check_models(name):
     try:
         rows = registry.installed()
     except Exception as exc:
-        return [failed("Ollama", exc, "연결하지 못했습니다. Ollama를 실행한 뒤 다시 검사하세요.")], [], model_setup.offline()
+        setup = model_setup.offline()
+        return [failed("AI 엔진", exc, "내장 엔진을 시작하지 못했습니다. 다시 검사하거나 AIPet을 다시 시작하세요.") if setup["state"] == "engine"
+                else failed("Ollama", exc, "연결하지 못했습니다. Ollama를 실행한 뒤 다시 검사하세요.")], [], setup
     names = [item["name"] for item in rows if item["selectable"]]
-    checks = [row("Ollama", "ok", f"연결됨, 대화 모델 {len(names)}개 설치")]
+    own = mode() == "own"
+    checks = [row("AI 엔진" if own else "Ollama", "ok", f"{'내장 엔진 ' if own else ''}연결됨, 대화 모델 {len(names)}개 설치")]
     if not name:
         checks.append(row("대화 모델", "fail", "선택한 모델이 없습니다. 위의 로컬 AI 모델에서 고르거나 새로 받으세요."))
     elif registry.full_name(name) in names:
@@ -53,7 +57,7 @@ def check_models(name):
     if any(item["name"] == VECTOR_MODEL for item in rows):
         checks.append(row("검색용 모델", "ok", VECTOR_MODEL))
     else:
-        checks.append(row("검색용 모델", "warn", f"없음. 낱말 검색만 사용합니다. ollama pull {VECTOR_MODEL}"))
+        checks.append(row("검색용 모델", "warn", "없음. 낱말 검색만 사용합니다." + ("" if own else f" ollama pull {VECTOR_MODEL}")))
     return checks, names, model_setup.describe(rows, name)
 
 

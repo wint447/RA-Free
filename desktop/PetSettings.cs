@@ -41,6 +41,10 @@ sealed class PetSettings : Window {
             string key=name;
             ((CheckBox)view.FindName(name)).Click+=(s,e)=>{ flip(key); Sync(); };
         }
+        // 개발판과 포터블판은 폴더를 옮길 수 있으므로 설치판에서만 자동 시작을 제공한다.
+        var login=(CheckBox)view.FindName("login");
+        login.Visibility=PetPaths.Installed ? Visibility.Visible : Visibility.Collapsed;
+        login.Click+=(s,e)=>{ PetLogin.Set(login.IsChecked==true); Sync(); };
         foreach(int size in PetOptions.Sizes) sizes.Items.Add(size+"%");
         sizes.SelectionChanged+=(s,e)=>{ if(!filling && sizes.SelectedIndex>=0) resize(PetOptions.Sizes[sizes.SelectedIndex]); };
         models.SelectionChanged+=async (s,e)=>{ if(!filling && models.SelectedItem!=null) await Choose((string)models.SelectedItem); };
@@ -65,6 +69,7 @@ sealed class PetSettings : Window {
     void Sync() {
         filling=true;
         foreach(string name in Names) ((CheckBox)view.FindName(name)).IsChecked=options[name];
+        ((CheckBox)view.FindName("login")).IsChecked=PetPaths.Installed && PetLogin.On;
         sizes.SelectedIndex=Array.IndexOf(PetOptions.Sizes,options.Size);
         filling=false;
     }

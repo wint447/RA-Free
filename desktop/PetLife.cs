@@ -8,6 +8,31 @@ using System.Windows;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
+// 설치판을 로그인할 때 자동으로 시작할지 현재 사용자 레지스트리에 저장한다.
+static class PetLogin {
+    const string Key=@"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    // 지금 실행한 설치판이 자동 시작에 등록되어 있는지 확인한다.
+    public static bool On { get {
+        try {
+            using(var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Key))
+                return key!=null && String.Equals(key.GetValue("AIPet") as string,Command,StringComparison.OrdinalIgnoreCase);
+        } catch(System.Security.SecurityException) { return false; }
+    } }
+
+    // 공백이 있는 경로도 실행되도록 따옴표로 묶는다.
+    static string Command { get { return "\""+Path.Combine(PetPaths.Program,"AIPet.exe")+"\""; } }
+
+    // 자동 시작을 켜거나 끈다.
+    public static void Set(bool on) {
+        try {
+            using(var key=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Key)) {
+                if(on) key.SetValue("AIPet",Command); else key.DeleteValue("AIPet",false);
+            }
+        } catch(System.Security.SecurityException) {} catch(UnauthorizedAccessException) {}
+    }
+}
+
 // 산책, 고정, 항상 위, 전체 화면 숨김과 크기를 PC별로 저장한다.
 sealed class PetOptions {
     public static readonly int[] Sizes={75,100,125,150};

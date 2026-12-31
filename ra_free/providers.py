@@ -6,6 +6,7 @@ from threading import Thread
 from time import monotonic
 from .diagnostics import ProviderError
 from .ollama_config import options
+from .ollama_endpoint import address
 from .ollama_stream import metrics
 from http.client import HTTPConnection, HTTPSConnection, HTTPException
 from urllib.parse import quote
@@ -135,7 +136,7 @@ def complete(provider, messages, *, model=None, budget=None, usage=None, cancel=
     turns = messages[1:] if system else messages
     body = dict(model=model, messages=messages, stream=False)
     if provider == "ollama":
-        conn = HTTPConnection("127.0.0.1", 11434, timeout=240)
+        conn = HTTPConnection(*address(), timeout=240)
         body.update(options(budget))
         path = "/api/chat"
     elif provider == "openai":

@@ -8,19 +8,19 @@ import shutil
 
 from . import model_registry as registry
 from .diagnostics import ProviderError
+from .ollama_endpoint import address, command, mode
 from .ollama_stream import StreamSocket
 from .providers import local_model
 
-APP = Path(os.getenv("LOCALAPPDATA", "")) / "Programs/Ollama/ollama app.exe"
 # 이 프로젝트에서 실제로 검증한 모델만 추천한다. 크기는 내려받기 전에 안내할 근삿값이다.
 CATALOG = (dict(name="qwen3:4b-instruct", size=2_497_293_803, license="Apache 2.0",
                 note="한국어 대화와 파일 도구를 확인한 기본 모델"),)
 
 
-# Ollama에 연결할 수 없을 때 설치가 필요한지 실행만 하면 되는지 구분한다.
+# Ollama에 연결할 수 없을 때 내장 엔진 문제인지, 설치가 필요한지, 실행만 하면 되는지 구분한다.
 def offline():
-    found = APP.is_file() or shutil.which("ollama")
-    return dict(state="stopped" if found else "missing", model=None, choices=[], offers=list(CATALOG))
+    state = "engine" if mode() in ("own", "failed") else "stopped" if command() else "missing"
+    return dict(state=state, model=None, choices=[], offers=list(CATALOG))
 
 
 # 설치 목록과 현재 선택으로 다음에 할 일을 정한다.
@@ -80,7 +80,7 @@ def pull(path, name, report, cancel):
     if item is None:
         raise ValueError("추천 목록에 있는 모델만 받을 수 있습니다.")
     check_space(item["size"])
-    conn = HTTPConnection("127.0.0.1", 11434, timeout=5)
+    conn = HTTPConnection(*address(), timeout=5)
     last = None
     with closing(conn):
         try:
@@ -88,7 +88,7 @@ def pull(path, name, report, cancel):
             conn.sock = StreamSocket()
             conn.sock.cancel = cancel
             conn.sock.settimeout(5)
-            conn.sock.connect(("127.0.0.1", 11434))
+            conn.sock.connect(address())
             with cancel.attached(conn.sock):
                 conn.request("POST", "/api/pull", json.dumps(dict(model=name, stream=True)).encode(),
                              {"Content-Type": "application/json"})

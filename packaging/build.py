@@ -1,15 +1,16 @@
-"""Python 설치와 소스 폴더 없이 실행되는 AIPet 배포 폴더와 압축 파일을 만든다."""
+"""Python 설치와 소스 폴더 없이 실행되는 AIPet 배포 폴더와 압축 파일 또는 설치 파일을 만든다."""
 import argparse
 from hashlib import sha256
 import json
 import os
+from io import BufferedReader, RawIOBase
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import tomllib
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -17,6 +18,8 @@ ROOT = HERE.parent
 # python.org가 3.12 휴대용 파일을 제공하는 마지막 버전과 공식 SPDX 문서의 해시
 PYTHON = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
 DIGEST = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
+# 서명된 공식 설치본과 대조한 엔진 버전. NVIDIA 전용 파일은 빼고 여러 그래픽카드가 함께 쓰는 Vulkan만 담는다.
+ENGINE = "https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-windows-amd64.zip"
 APP = ("ra_free", "migrations", "desktop_bridge.py", "main.py", "alembic.ini")
 ALLOWED = {".py", ".sql", ".ini", ".mako"}
 
@@ -42,6 +45,65 @@ def fetch_python(cache):
         file.unlink()
         raise SystemExit("Python 파일의 해시가 다릅니다. 다시 실행해 새로 받으세요.")
     return file
+
+
+# 1.8GB 압축 파일을 전부 받지 않고 필요한 부분만 읽는다.
+class RemoteFile(RawIOBase):
+    # 전체 크기와 실제 다운로드 주소를 확인한다.
+    def __init__(self, url):
+        with urlopen(Request(url, headers={"Range": "bytes=0-0"}), timeout=60) as response:
+            self.url, self.size, self.place = response.url, int(response.headers["Content-Range"].rpartition("/")[2]), 0
+
+    # 압축 파일 목록을 읽을 수 있게 위치 이동을 지원한다.
+    def seekable(self):
+        return True
+
+    # 읽기 전용 파일임을 알린다.
+    def readable(self):
+        return True
+
+    # 현재 읽을 위치를 반환한다.
+    def tell(self):
+        return self.place
+
+    # 처음, 현재 또는 끝을 기준으로 위치를 옮긴다.
+    def seek(self, offset, whence=0):
+        self.place = offset + (0, self.place, self.size)[whence]
+        return self.place
+
+    # 요청한 구간만 내려받는다.
+    def readinto(self, buffer):
+        if self.place >= self.size:
+            return 0
+        last = min(self.size, self.place + len(buffer)) - 1
+        with urlopen(Request(self.url, headers={"Range": f"bytes={self.place}-{last}"}), timeout=60) as response:
+            data = response.read(len(buffer))
+        buffer[:len(data)] = data
+        self.place += len(data)
+        return len(data)
+
+
+# 목록에 있는 엔진 파일만 받아 두고 담을 때마다 해시를 확인한다.
+def copy_engine(target, cache):
+    rows = [line.split("  ", 1) for line in (HERE / "ollama.files").read_text(encoding="ascii").splitlines()]
+    store = cache / ENGINE.split("/")[-2].replace("v", "ollama-")
+    if any(not (store / name).is_file() for _, name in rows):
+        with zipfile.ZipFile(BufferedReader(RemoteFile(ENGINE), 1 << 22)) as remote:
+            for _, name in rows:
+                place = store / name
+                place.parent.mkdir(parents=True, exist_ok=True)
+                fresh = place.with_name(f"{place.name}.{os.getpid()}")
+                fresh.write_bytes(remote.read(name))
+                os.replace(fresh, place)
+    for digest, name in rows:
+        data = (store / name).read_bytes()
+        if sha256(data).hexdigest() != digest:
+            (store / name).unlink()
+            raise SystemExit(f"Ollama 파일의 해시가 다릅니다. 다시 실행해 새로 받으세요: {name}")
+        place = target / name
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.write_bytes(data)
+    shutil.copyfile(HERE / "licenses" / "Ollama.txt", target / "LICENSE.txt")
 
 
 # 허용한 형식의 엔진 파일만 복사한다. .env, DB, 로그, 개인 스킨은 대상에 없다.
@@ -70,6 +132,7 @@ def assemble(target, mode, cache):
                     "-r", str(HERE / "requirements.txt")], check=True)
     shutil.rmtree(target / "lib" / "bin", ignore_errors=True)
     copy_app(target / "app")
+    copy_engine(target / "ollama", cache)
     shutil.copyfile(exe, target / "AIPet.exe")
     shutil.copyfile(HERE / "사용방법.txt", target / "사용방법.txt")
     (target / "AIPet.mode").write_text(mode, encoding="ascii")
@@ -112,11 +175,28 @@ def replace(fresh, target):
 
 
 # 한 폴더 아래에 풀리도록 묶는다. 사용자 data가 섞이기 전에 호출한다.
-def archive(folder, file, name):
-    with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as out:
+def archive(folder, file, name, level=9):
+    with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED, compresslevel=level) as out:
         for item in sorted(folder.rglob("*")):
             if item.is_file():
                 out.write(item, Path(name) / item.relative_to(folder))
+
+
+# Windows에 포함된 컴파일러로 설치 화면을 만든다. payload를 주면 설치용, 없으면 제거용이다.
+def compile_setup(target, version, work, payload=None):
+    framework = Path(os.environ["WINDIR"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319"
+    names = ("WPF\\WindowsBase.dll", "WPF\\PresentationCore.dll", "WPF\\PresentationFramework.dll", "System.Xaml.dll",
+             "System.Windows.Forms.dll", "System.Web.Extensions.dll", "System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll")
+    resources = {"Setup.xaml": HERE / "Setup.xaml", "version": work / "version"}
+    resources["version"].write_text(version, encoding="ascii")
+    if payload:
+        resources |= {"payload": payload, "digest": work / "digest"}
+        resources["digest"].write_text(sha256(payload.read_bytes()).hexdigest(), encoding="ascii")
+    job = subprocess.run([str(framework / "csc.exe"), "/nologo", "/utf8output", "/target:winexe", "/optimize+", "/codepage:65001", f"/out:{target}",
+                          *(f"/reference:{framework / name}" for name in names),
+                          *(f"/resource:{file},{name}" for name, file in resources.items()), str(HERE / "Setup.cs")], capture_output=True)
+    if job.returncode:
+        raise SystemExit("설치 프로그램 빌드 실패\n" + job.stdout.decode("utf8", "replace"))
 
 
 # 배포 종류를 받아 임시 폴더에서 완성하고 검사를 통과한 결과만 dist에 놓는다.
@@ -134,14 +214,19 @@ def main():
         assemble(fresh, mode, ROOT / "build" / "cache")
         verify(fresh)
         package = Path(work) / f"AIPet-{version}-{mode}.zip"
+        if mode == "installed":
+            compile_setup(fresh / "AIPet-Uninstall.exe", version, Path(work))
         archive(fresh, package, "AIPet")
+        if mode == "installed":
+            payload, package = package, Path(work) / f"AIPet-Setup-{version}.exe"
+            compile_setup(package, version, Path(work), payload)
         size = sum(f.stat().st_size for f in fresh.rglob("*") if f.is_file())
         digest = sha256(package.read_bytes()).hexdigest()
         packed = package.stat().st_size
         replace(fresh, dist / name)
         os.replace(package, dist / package.name)
     print(f"폴더    {dist / name}  ({size / 1e6:.0f} MB)")
-    print(f"압축    {dist / package.name}  ({packed / 1e6:.0f} MB)")
+    print(f"파일    {dist / package.name}  ({packed / 1e6:.0f} MB)")
     print(f"SHA-256 {digest}")
 
 

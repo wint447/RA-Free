@@ -78,9 +78,9 @@ class SetupTests(unittest.TestCase):
 
     # Ollama 설치 여부에 따라 설치 안내와 실행 안내를 구분한다.
     def test_offline(self):
-        for found, state in ((None, "missing"), ("ollama.exe", "stopped")):
+        for found, state in ((None, "missing"), (["ollama.exe"], "stopped")):
             with patch("desktop_bridge.ensure_ollama", side_effect=ProviderError("OLLAMA_START", "x")), \
-                    patch.object(model_setup, "APP", Path("none")), patch("shutil.which", return_value=found):
+                    patch.object(model_setup, "command", return_value=found):
                 self.assertEqual(self.guide()[0]["setup"]["state"], state)
 
     # 기존 창의 준비 요청은 안내 이벤트 없이 이전과 같이 동작한다.

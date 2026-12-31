@@ -21,6 +21,9 @@ sealed class PetRecords : Window {
     object waiting;
     bool busy, closed;
 
+    // 기억이나 대화를 저장하고 지우는 중인지 알려준다.
+    public bool Occupied { get { return busy; } }
+
     // 화면을 읽고 버튼을 연결한다. 삭제는 창 아래에서 한 번 더 확인한다.
     public PetRecords(Action changed,Action<int,string> open) {
         this.changed=changed;

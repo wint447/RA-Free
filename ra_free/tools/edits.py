@@ -14,6 +14,7 @@ from sqlalchemy import select, update
 from ..database import db_engine
 from ..database.models import ProjectFile, ToolCall
 from ..database.repositories import embeddings as cache
+from ..ollama_endpoint import url
 from ..rag import embeddings, index
 from ..rag.index import project_root
 from ..rag.scanner import byte_limit, decode, safe_path, scan
@@ -201,7 +202,7 @@ def reindex(db, project, saved, data):
         return "파일 색인 실패 · 프로젝트를 다시 색인하세요."
     if saved.get("vectors") and data:
         try:
-            with httpx.Client(base_url="http://127.0.0.1:11434", trust_env=False, timeout=30) as client:
+            with httpx.Client(base_url=url(), trust_env=False, timeout=30) as client:
                 embeddings.build(db, project, client, only=path)
         except Exception:
             return "키워드 색인 완료 · 벡터 갱신 실패, 벡터 색인을 다시 실행하세요."

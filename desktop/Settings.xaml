@@ -20,6 +20,7 @@
           <CheckBox Name="lock" Content="자리 고정"/>
           <CheckBox Name="top" Content="항상 위"/>
           <CheckBox Name="fullscreen" Content="전체 화면에서 숨기기"/>
+          <CheckBox Name="login" Content="로그인할 때 시작"/>
         </WrapPanel>
         <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
           <TextBlock Text="크기" VerticalAlignment="Center" Margin="0,0,8,0"/>

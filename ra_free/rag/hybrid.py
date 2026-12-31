@@ -7,6 +7,7 @@ import httpx
 from ..database import db_engine
 from ..database.repositories import embeddings as cache
 from ..diagnostics import event
+from ..ollama_endpoint import url
 from .embeddings import MODEL, embed, model_digest
 from .search import LIMIT, PER_FILE, lookup
 from .terms import query_words
@@ -18,7 +19,7 @@ MIN_SIMILARITY = 0.50
 
 def query_vector(question, versions):
     """저장된 모델과 로컬 모델이 일치할 때만 질문 한 건을 변환한다."""
-    with httpx.Client(base_url="http://127.0.0.1:11434", trust_env=False,
+    with httpx.Client(base_url=url(), trust_env=False,
                       timeout=httpx.Timeout(5, connect=0.6)) as client:
         digest = model_digest(client, MODEL)
         if digest not in versions:

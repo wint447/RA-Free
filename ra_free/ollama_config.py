@@ -3,6 +3,7 @@ import os
 import re
 from http.client import HTTPConnection, HTTPException
 from .diagnostics import ProviderError, trace
+from .ollama_endpoint import address
 
 
 # 일반 응답과 스트리밍 모두 같은 모델 유지 시간과 컨텍스트 설정을 사용한다.
@@ -37,7 +38,7 @@ def preload(path):
         if config["keep_alive"] == 0:
             raise ValueError("즉시 해제 설정에서는 사전 로딩을 사용할 수 없습니다.")
         body = dict(model=model, stream=False, messages=[], **config)
-        conn = HTTPConnection("127.0.0.1", 11434, timeout=240)
+        conn = HTTPConnection(*address(), timeout=240)
         try:
             conn.request("POST", "/api/chat", json.dumps(body).encode(),
                          {"Content-Type": "application/json"})

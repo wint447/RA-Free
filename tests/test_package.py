@@ -48,6 +48,19 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in target.iterdir()), ["AIPet.exe", "data"])
         self.assertEqual([p.name for p in self.base.iterdir()], ["AIPet"])
 
+    # 받아 둔 엔진 파일이 바뀌었으면 담지 않고 지운다.
+    def test_engine_hash(self):
+        store = self.base / "ollama-0.40.26"
+        rows = (ROOT / "packaging" / "ollama.files").read_text("ascii").splitlines()
+        for name in (row[66:] for row in rows):
+            (store / name).parent.mkdir(parents=True, exist_ok=True)
+            (store / name).write_text("changed")
+        with self.assertRaises(SystemExit):
+            build.copy_engine(self.base / "out", self.base)
+        self.assertFalse((store / rows[0][66:]).exists())
+        self.assertFalse((self.base / "out").exists())
+        self.assertFalse([row for row in rows if "cuda" in row])
+
     # 소스를 고친 뒤 EXE를 다시 빌드하지 않았으면 중단한다.
     def test_stale_exe(self):
         (self.base / "desktop").mkdir()

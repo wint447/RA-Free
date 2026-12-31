@@ -8,6 +8,7 @@ from time import perf_counter
 import httpx
 
 from ra_free.database import DB, backup, db_engine
+from ra_free.ollama_endpoint import url
 from ra_free.rag import hybrid, index
 from ra_free.rag.search import lookup
 from ra_free.rag.embeddings import embed
@@ -41,7 +42,7 @@ def evaluate(project, model):
             keywords.append([(r["path"], r["start_line"]) for r in lookup(db, project, question)])
             times.append(perf_counter() - start)
     print("chunks", len(rows), "keyword median ms", round(median(times)*1000, 2))
-    with httpx.Client(base_url="http://127.0.0.1:11434", trust_env=False, timeout=120) as client:
+    with httpx.Client(base_url=url(), trust_env=False, timeout=120) as client:
         start = perf_counter()
         vectors = []
         for i in range(0, len(rows), 8):

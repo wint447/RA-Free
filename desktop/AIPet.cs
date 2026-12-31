@@ -324,6 +324,11 @@ sealed class AIPet : Window {
         watch.Start();
     }
 
+    // 설치 프로그램의 종료 요청은 진행 중인 일이 없을 때만 따른다. 거절하면 설치 프로그램이 안내한다.
+    void Quit() {
+        if(!bubble.Occupied && !PetSetup.Downloading && (records==null || !records.Occupied)) Close();
+    }
+
     // 같은 폴더의 캐릭터라도 보이지 않는 다른 데스크톱에 떠 있으면 중복으로 보지 않는다.
     static string InstanceName() {
         var desktop=new StringBuilder(256);
@@ -354,7 +359,11 @@ sealed class AIPet : Window {
         bool first;
         using(var mutex=new System.Threading.Mutex(true,InstanceName(),out first)) {
             if(!first) return 0;
-            return app.Run(window);
+            using(var quit=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,PetPaths.QuitName)) {
+                var wait=System.Threading.ThreadPool.RegisterWaitForSingleObject(quit,
+                    (state,timeout)=>app.Dispatcher.BeginInvoke(new Action(window.Quit)),null,-1,false);
+                try { return app.Run(window); } finally { wait.Unregister(null); PetOllama.Stop(); }
+            }
         }
     }
 }

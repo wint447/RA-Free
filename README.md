@@ -205,13 +205,23 @@ powershell -ExecutionPolicy Bypass -File .\desktop\build.ps1
 <details>
 <summary><b>03　다른 PC에 줄 AIPet 만들기 (선택)</b></summary>
 
-Python과 소스 없이 실행되는 폴더와 압축 파일을 `dist`에 만듭니다. 화면 코드를 고쳤다면 `AIPet.exe`를 먼저 빌드하세요.
+Python과 소스 없이 실행되는 배포 파일을 `dist`에 만듭니다. 화면 코드를 고쳤다면 `AIPet.exe`를 먼저 빌드하세요.
 
 ```powershell
+# 설치 파일: AIPet-Setup-버전.exe
+.\.venv\Scripts\python.exe packaging\build.py --mode installed
+# 설치하지 않고 쓰는 압축 파일: AIPet-버전-portable.zip
 .\.venv\Scripts\python.exe packaging\build.py
 ```
 
-받는 사람은 압축을 풀고 `AIPet.exe`를 실행하면 됩니다. Ollama와 모델은 처음 실행할 때 안내합니다. 대화와 설정은 압축을 푼 폴더의 `data`에 저장됩니다. 내 `.env`, 대화, 개인 스킨은 들어가지 않습니다.
+| | 설치 파일 | 포터블 |
+|---|---|---|
+| 시작 | 설치 후 시작 메뉴 | 압축을 풀고 `AIPet.exe` 실행 |
+| 대화와 설정 | `%LOCALAPPDATA%\AIPet` | 압축을 푼 폴더의 `data` |
+| 새 버전 | 새 설치 파일 실행. 백업 후 교체 | `data`를 새 폴더로 옮김 |
+| 제거 | Windows 앱 목록. 대화 보존 여부 선택 | 폴더 삭제 |
+
+관리자 권한은 필요 없습니다. 설치할 때 쓰던 포터블판의 대화를 가져올 수 있고, 업데이트 뒤에는 앱 목록의 AIPet 제거 화면에서 이전 버전으로 되돌릴 수 있습니다. Ollama는 배포 파일에 들어 있어 따로 설치하지 않아도 됩니다. 이미 설치된 Ollama가 있으면 그것을 사용합니다. AI 모델(약 2.5GB)은 처음 실행할 때 받기를 누르면 됩니다. 내 `.env`, 대화, 개인 스킨은 들어가지 않습니다.
 
 </details>
 
@@ -354,6 +364,7 @@ Python과 소스 없이 실행되는 폴더와 압축 파일을 `dist`에 만듭
 | 이름 | 설명 | 예시 |
 |---|---|---|
 | `RA_PROVIDER` | CLI의 기본 제공자 | `ollama` |
+| `RA_OLLAMA_PORT` | 이 PC의 Ollama가 기본 포트를 쓰지 않을 때의 포트 | `11434` |
 | `OLLAMA_MODEL` | 기본 로컬 모델. 채팅 창이나 `--use-model`에서 저장한 선택이 있으면 그 모델을 먼저 사용 | `qwen3:4b-instruct` |
 | `RA_KEEP_ALIVE` | 모델을 메모리에 유지할 시간. `0`은 즉시 해제 | `10m` |
 | `DB_BACKEND` | 저장할 DB. `sqlite` 또는 `postgresql` | `postgresql` |

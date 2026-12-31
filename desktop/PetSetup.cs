@@ -24,6 +24,9 @@ sealed class PetSetup : StackPanel {
     // 이 화면에서 내려받는 중인지 알려준다.
     public bool Working { get { return worker!=null; } }
 
+    // 말풍선이나 설정 창에서 모델을 내려받는 중인지 알려준다.
+    public static bool Downloading { get { return downloading; } }
+
     // 다시 확인할 때 부를 동작을 받아 둔다.
     public PetSetup(Func<Task> check) { recheck=check; Margin=new Thickness(4,4,4,8); }
 
@@ -38,6 +41,9 @@ sealed class PetSetup : StackPanel {
         if(info.state=="missing") {
             Write("AI를 실행하는 Ollama가 필요합니다. 설치한 뒤 다시 확인을 누르세요.",false);
             Row(Make("Ollama 다운로드 페이지",()=>Open()),Again());
+        } else if(info.state=="engine") {
+            Write("AI를 실행하는 내장 엔진을 시작하지 못했습니다. 다시 확인을 누르고, 계속되면 AIPet을 다시 시작하세요.",true);
+            Row(Again());
         } else if(info.state=="stopped") {
             Write("Ollama가 실행되지 않았습니다. Ollama를 켠 뒤 다시 확인을 누르세요.",false);
             Row(Again());

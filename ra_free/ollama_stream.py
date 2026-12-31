@@ -5,6 +5,7 @@ from time import monotonic
 from http.client import HTTPConnection, HTTPException
 from .diagnostics import ProviderError
 from .ollama_config import options
+from .ollama_endpoint import address
 
 
 # Windows에서 장시간 수신 대기 중에도 취소와 Ctrl+C를 확인한다.
@@ -76,13 +77,13 @@ def stream(model, context, cancel, messages=None, tools=None):
     body = dict(model=model, messages=messages or context.messages, stream=True, **options(context.budget))
     if tools:
         body["tools"] = tools
-    conn = HTTPConnection("127.0.0.1", 11434, timeout=5)
+    conn = HTTPConnection(*address(), timeout=5)
     try:
         cancel.check()
         conn.sock = StreamSocket()
         conn.sock.cancel = cancel
         conn.sock.settimeout(5)
-        conn.sock.connect(("127.0.0.1", 11434))
+        conn.sock.connect(address())
         with cancel.attached(conn.sock):
             conn.request("POST", "/api/chat", json.dumps(body).encode(),
                          {"Content-Type": "application/json"})

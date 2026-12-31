@@ -9,6 +9,7 @@ from .database.models import ModelSettings
 from .database.repositories import models, settings as store
 from .diagnostics import ProviderError
 from .model_router import is_coder, recommend
+from .ollama_endpoint import address
 from .providers import LOCAL_MODEL, local_model
 
 
@@ -38,7 +39,7 @@ def describe(item):
 
 # 모델을 메모리에 올리지 않고 설치 목록만 읽는다.
 def installed():
-    conn = HTTPConnection("127.0.0.1", 11434, timeout=5)
+    conn = HTTPConnection(*address(), timeout=5)
     try:
         conn.request("GET", "/api/tags")
         with conn.getresponse() as response:

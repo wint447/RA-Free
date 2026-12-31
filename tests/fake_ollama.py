@@ -48,7 +48,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(json.dumps(dict(models=self.server.models)).encode())
+        self.wfile.write(json.dumps(dict(models=self.server.models, version="test")).encode())
 
     # 질문의 마지막 단어로 응답 방식을 선택한다.
     def do_POST(self):

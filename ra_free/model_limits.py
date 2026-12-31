@@ -10,6 +10,7 @@ from .database.models import AIModel, ModelSettings
 from .database.repositories import models
 from .diagnostics import ProviderError, event
 from .model_registry import full_name, installed
+from .ollama_endpoint import address
 from .providers import settings
 
 DEFAULT = dict(context_tokens=4096, output_tokens=1024)
@@ -32,7 +33,7 @@ SAMPLES = (
 
 # Ollama에 JSON 요청 하나를 보내고 정상 응답만 반환한다.
 def request(method, path, body=None):
-    conn = HTTPConnection("127.0.0.1", 11434, timeout=60)
+    conn = HTTPConnection(*address(), timeout=60)
     try:
         conn.request(method, path, json.dumps(body).encode() if body else None,
                      {"Content-Type": "application/json"})

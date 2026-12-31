@@ -41,10 +41,12 @@ sealed class PetEngine {
 
     // 개발용 또는 배포판의 Python을 창 없이 실행하는 설정을 만든다.
     static ProcessStartInfo Python(string arguments) {
-        return new ProcessStartInfo(PetPaths.Python,"-X utf8 desktop_bridge.py"+arguments) {
+        var start=new ProcessStartInfo(PetPaths.Python,"-X utf8 desktop_bridge.py"+arguments) {
             WorkingDirectory=PetPaths.Engine,UseShellExecute=false,CreateNoWindow=true,StandardOutputEncoding=Encoding.UTF8,
             RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true
         };
+        PetOllama.Apply(start);
+        return start;
     }
 
     // 요청을 UTF-8 JSON 한 줄로 전송한다.
@@ -56,6 +58,7 @@ sealed class PetEngine {
 
     // 대화나 프로젝트 목록을 한 번에 조회하고 엔진 오류는 예외로 알린다.
     public static PetReply Call(object request) {
+        PetOllama.Prepare(request);
         using(var child=Process.Start(Python(""))) {
             var drain=child.StandardError.BaseStream.CopyToAsync(Stream.Null);
             Write(child,request);
@@ -95,6 +98,7 @@ sealed class PetEngine {
 
     // 표준 입력은 중지 요청을 위해 열어 두고 오류 출력은 저장하지 않고 비운다.
     void Start(object request) {
+        PetOllama.Prepare(request);
         lock(gate) {
             process=Process.Start(Python(" --stream"));
             var drain=process.StandardError.BaseStream.CopyToAsync(Stream.Null);

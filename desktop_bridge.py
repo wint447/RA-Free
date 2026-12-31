@@ -4,7 +4,6 @@ from contextvars import copy_context
 import json
 import os
 from pathlib import Path
-import socket
 import secrets
 from queue import Queue, Empty
 import subprocess
@@ -17,6 +16,7 @@ from ra_free.database import DB, repository
 from ra_free.core.cancellation import Cancellation, Cancelled
 from ra_free.engine import STREAMING, chat, stream_chat
 from ra_free.ollama_config import options, preload
+from ra_free.ollama_endpoint import answers, command, mode, url
 from ra_free import external, health, records, model_limits, model_setup, pricing, model_registry as registry
 from ra_free.providers import local_model
 from ra_free.rag import index as rag, management
@@ -52,24 +52,25 @@ GUIDE = {
 }
 
 
-# Ollama가 꺼진 경우 기본 설치 경로의 앱을 시작하고 연결을 기다린다.
+# Ollama가 꺼져 있으면 설치된 앱을 시작하고 실제 응답을 기다린다.
 def ensure_ollama(cancel=None):
-    app = Path(os.environ["LOCALAPPDATA"]) / "Programs/Ollama/ollama app.exe"
-    for attempt in range(40):
+    # AIPet이 이미 준비를 마친 상태면 시작하지 않고 응답만 잠시 기다린다.
+    managed = bool(mode())
+    for attempt in range(6 if managed else 40):
         if cancel:
             cancel.check()
-        try:
-            with socket.create_connection(("127.0.0.1", 11434), timeout=0.5):
-                return
-        except OSError:
-            if attempt == 0:
-                if not app.is_file():
-                    break
-                subprocess.Popen([str(app)], cwd=app.parent, stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 creationflags=subprocess.CREATE_NO_WINDOW)
-            time.sleep(0.5)
-    raise ProviderError("OLLAMA_START", "Ollama를 시작할 수 없습니다. 설치 및 실행 상태를 확인하세요.")
+        if answers():
+            return
+        if attempt == 0 and not managed:
+            line = command()
+            if line is None:
+                break
+            subprocess.Popen(line, cwd=Path(line[0]).parent, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+        time.sleep(0.5)
+    raise ProviderError("OLLAMA_START", "AI 엔진을 시작할 수 없습니다. 잠시 후 다시 시도하거나 AIPet을 다시 시작하세요." if managed
+                        else "Ollama를 시작할 수 없습니다. 설치 및 실행 상태를 확인하세요.")
 
 
 # 선택한 프로젝트가 없으면 일반 대화로 처리하고 잘못된 값은 거절한다.
@@ -383,7 +384,7 @@ def update_vectors(req, emit, token, db):
         emit(dict(type="INDEX_PROGRESS", done=done, total=total))
 
     token.check()
-    with httpx.Client(base_url="http://127.0.0.1:11434", trust_env=False, timeout=120) as client:
+    with httpx.Client(base_url=url(), trust_env=False, timeout=120) as client:
         count = build(db, key, client, progress=progress)
     token.check()
     emit(dict(type="COMPLETED", done=count))

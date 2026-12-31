@@ -7,6 +7,7 @@ import httpx
 
 from ..database import DB
 from ..database.repositories import embeddings as cache
+from ..ollama_endpoint import url
 from .index import refresh
 
 MODEL = "qwen3-embedding:0.6b"
@@ -66,6 +67,6 @@ if __name__ == "__main__":
     print(result, flush=True)
     if result["truncated"] or result["failures"]:
         raise SystemExit("불완전한 색인입니다. 제외 및 실패 내역을 확인하세요.")
-    with httpx.Client(base_url="http://127.0.0.1:11434", trust_env=False, timeout=120) as local:
+    with httpx.Client(base_url=url(), trust_env=False, timeout=120) as local:
         count = build(DB, args.project_id, local, progress=lambda n, total: print(n, "/", total, flush=True))
         print("저장한 벡터", count)

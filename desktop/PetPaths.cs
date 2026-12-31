@@ -9,9 +9,14 @@ static class PetPaths {
     // 배포판이면 묶어 둔 Python과 별도 데이터 폴더를 사용한다.
     public static bool Packaged { get { return mode!="dev"; } }
 
-    // 대화, 화면 설정, 스킨, 백업을 저장하는 폴더
+    // 설치 프로그램으로 설치한 배포판인지 알려준다.
+    public static bool Installed { get { return mode=="installed"; } }
+
+    // 대화, 화면 설정, 스킨, 백업을 저장하는 폴더. 설치 시험에서는 환경 변수로 다른 폴더를 지정한다.
     public static string Data { get {
-        return mode=="installed" ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AIPet")
+        string other=Environment.GetEnvironmentVariable("AIPET_DATA_DIR");
+        if(Installed && !String.IsNullOrEmpty(other) && Path.IsPathRooted(other)) return other;
+        return Installed ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AIPet")
             : Path.Combine(Program,"data");
     } }
 
@@ -26,6 +31,9 @@ static class PetPaths {
 
     // 데이터 폴더 안의 파일 경로를 만든다.
     public static string File(string name) { return Path.Combine(Data,name); }
+
+    // 설치 프로그램이 정상 종료를 요청할 때 쓰는 신호 이름. 이름 규칙은 packaging/Setup.cs와 같아야 한다.
+    public static string QuitName { get { return @"Local\AIPet-Quit-"+Data.ToLowerInvariant().Replace('\\','/'); } }
 
     // 실행 파일 옆의 AIPet.mode에서 installed 또는 portable을 읽는다.
     static string ReadMode() {

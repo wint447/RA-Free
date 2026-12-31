@@ -13,6 +13,9 @@ sealed partial class Bubble {
     string pending;
     public bool Working { get; private set; }
 
+    // 답변, 작업, 이력 조회 중에는 업데이트를 위한 종료를 미룬다.
+    public bool Occupied { get { return Working || busy || loading || resetting; } }
+
     // 경로 확인과 생성 취소에 사용하는 작은 버튼을 만든다.
     static Button Choice(string text) {
         return new Button { Content=text, Width=122, Height=32, Margin=new Thickness(3,4,3,8) };
