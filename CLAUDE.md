@@ -379,4 +379,16 @@ desktop/ProjectManager.cs와 Chat.cs를 desktop/build.ps1로 함께 빌드한다
 - PetSettings.cs는 바꾼 값을 바로 적용한다. 모델 선택은 기존 models 요청을 쓰므로 RA-Free.exe와 함께 바뀐다. 크기는 PetOptions.Size(75, 100, 125, 150)이며 AIPet의 좌표 계산은 Wide, High를 쓴다.
 - .env와 DB 설정 편집은 화면에 넣지 않았다. 테스트는 tests/test_health.py에 있다.
 
+## 38. 20-8-1~2 배포용 SQLite와 데이터 경로 (DB 변경 없음)
+
+- 경로는 Python의 ra_free/paths.py와 AIPet의 desktop/PetPaths.cs에서만 정한다. 새 코드에서 data, logs, .env 위치를 직접 조합하지 않는다. RA-Free.exe(Chat.cs)는 개발 환경 전용이라 기존 경로를 유지한다.
+- AIPet.mode 파일이 없으면 개발 환경이다. installed와 portable이면 PetPaths.Prepare가 쓰기 가능 여부를 확인하고 RA_DATA_DIR로 엔진에 데이터 폴더를 알린다. RA_DATA_DIR가 있으면 backend()는 .env와 무관하게 sqlite다.
+- 배포판은 runtime/python.exe로 app/desktop_bridge.py를 실행한다. 프로그램 폴더는 프로젝트로 등록하지 않는다. 배포 폴더를 만드는 스크립트는 아직 없다.
+- 테스트는 tests/test_paths.py에 있다. 동시 첫 실행과 백업 위치를 포함한다.
+
+## 39. AIPet 프로젝트 폴더 추가 (DB 변경 없음)
+
+- desktop/PetProjects.cs의 Register가 브리지 reindex에 path를 보낸다. 엔진은 rag.register로 등록한 뒤 START에 project_id를 담고 INDEX_PROGRESS와 report를 전달한다.
+- 중지하면 등록은 남고 색인은 저장되지 않는다. 다음 질문 때 자동 색인한다. 색인 중에는 loading을 함께 켜서 초기화와 대화 전환을 막는다.
+
 HWP 형식 참고 자료 — 이 소프트웨어는 (주)한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.

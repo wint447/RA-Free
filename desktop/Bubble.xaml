@@ -34,7 +34,10 @@
       <TextBlock Text="AIPet" FontWeight="Bold" FontSize="14" Foreground="#374151" VerticalAlignment="Center"/>
       <TextBlock Name="Status" Margin="10,1,4,0" FontSize="11" Foreground="#6B7280" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
     </DockPanel>
-    <ComboBox Name="Projects" DockPanel.Dock="Top" Height="26" Margin="0,0,0,8" FontSize="12" VerticalContentAlignment="Center" ToolTip="프로젝트를 고르면 그 폴더의 파일을 보고 답합니다"/>
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+      <Button Name="AddFolder" DockPanel.Dock="Right" Width="28" Height="26" Margin="6,0,0,0" FontSize="15" Content="+" ToolTip="프로젝트 폴더 추가"/>
+      <ComboBox Name="Projects" Height="26" FontSize="12" VerticalContentAlignment="Center" ToolTip="프로젝트를 고르면 그 폴더의 파일을 보고 답합니다"/>
+    </DockPanel>
     <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
       <Button Name="Send" DockPanel.Dock="Right" Width="54" Height="36" Margin="8,0,0,0" VerticalAlignment="Bottom" Content="보내기"/>
       <Border CornerRadius="10" Background="#FFFFFF" BorderBrush="#D1D5DB" BorderThickness="1">

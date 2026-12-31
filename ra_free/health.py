@@ -20,15 +20,16 @@ def failed(name, exc, detail):
 
 # DB에 실제로 접속해 저장소 종류와 등록된 프로젝트를 확인한다.
 def check_store(db):
+    kind = "PostgreSQL" if db == DB and backend() == "postgresql" else "SQLite"
     try:
-        kind = "PostgreSQL" if db == DB and backend() == "postgresql" else "SQLite"
         repository.ensure_ready(db)
         with db_engine(db).connect() as conn:
             conn.exec_driver_sql("SELECT 1")
         rows = rag.projects(db)
         name = local_model(db)[0]
     except Exception as exc:
-        return [failed("대화 저장소", exc, "연결하지 못했습니다. PostgreSQL 서비스와 .env의 DB 설정을 확인하세요.")], None
+        return [failed("대화 저장소", exc, "연결하지 못했습니다. PostgreSQL 서비스와 .env의 DB 설정을 확인하세요." if kind == "PostgreSQL"
+                       else "대화 파일을 열지 못했습니다. 데이터 폴더의 쓰기 권한과 남은 용량을 확인하세요.")], None
     files = [f"{item['name']} {item['files']}개" for item in rows if item["files"]]
     index = (row("프로젝트 색인", "ok", ", ".join(files)) if files
              else row("프로젝트 색인", "warn", "색인한 파일이 없습니다. 프로젝트를 선택하고 질문하면 색인합니다."))

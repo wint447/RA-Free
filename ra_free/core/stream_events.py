@@ -6,6 +6,7 @@ class StreamEvent(TypedDict, total=False):
     type: Literal["START", "CONTEXT_READY", "MODEL_LOADING", "FIRST_TOKEN", "TOOL",
                   "DELTA", "USAGE", "COMPLETED", "CANCELLED", "ERROR"]
     request_id: str
+    question_id: int
     model: str
     content: str
     elapsed_ms: int

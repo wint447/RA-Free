@@ -55,6 +55,91 @@ class AgentTests(unittest.TestCase):
     def create(self):
         return tasks.create(self.engine,self.key,"demo","작업","demo")
 
+    # 다른 파일과 같은 문자열이 있어도 선택한 파일만 승인 범위로 사용한다.
+    def test_pet_find_selection(self):
+        other=self.root/"other.py"
+        other.write_text("count = 0")
+        def confirm(kind,msg,**details):
+            self.actions.append(kind)
+            if kind=="TARGET":
+                rows=details["candidates"]
+                self.assertEqual({r["path"] for r in rows},{"sample.txt","other.py"})
+                return next(i for i,r in enumerate(rows) if r["path"]=="sample.txt")
+            return True
+        self.manager.confirm=confirm
+        self.assertEqual(self.manager.run(dict(goal="pet-find count 값을 찾아서 732로 변경해줘")),"DONE",self.events)
+        self.assertNotIn("preview_edit",self.offers[0])
+        self.assertEqual(self.actions,["TARGET","EDIT"])
+        self.assertIn(b"732",self.file.read_bytes())
+        self.assertEqual(other.read_text(),"count = 0")
+        self.assertEqual(self.manager.run(dict(goal=f"undo {self.manager.task.id}")),"DONE")
+
+    def test_pet_find_repeated(self):
+        from ra_free.agent.locator import candidates
+        self.manager.read_evidence=[]
+        (self.root/"login.py").write_text('def login():\n    print("로그인 실패")\n    print("로그인 실패")\n',encoding="utf8")
+        _,rows=candidates(self.manager,"로그인 실패 문구가 두 번 나오는 문제를 고쳐줘","fake.py 5줄")
+        self.assertEqual([(r["path"],r["start"],r["end"]) for _,r,_ in rows],[("login.py",2,3)])
+
+        (self.root/"other.py").write_bytes((self.root/"login.py").read_bytes())
+        _,rows=candidates(self.manager,"login.py에서 로그인 실패 중복을 고쳐줘","")
+        self.assertEqual([r["path"] for _,r,_ in rows],["login.py"])
+        from ra_free.tools.files import compare_lines
+        lines=(self.root/"login.py").read_text(encoding="utf8").splitlines()
+        new,_=compare_lines("login.py",lines,dict(start_line=2,end_line=3,replacement=lines[1].strip()))
+        self.assertEqual(new,lines[1:2])
+
+    def test_pet_find_missing(self):
+        (self.root/".env").write_text("hidden_symbol")
+        self.assertEqual(self.manager.run(dict(goal="pet-find hidden_symbol 수정해줘")),"FAILED")
+        self.assertFalse(self.actions)
+
+    def test_pet_find_stale(self):
+        def change(kind,msg,**details):
+            self.assertEqual(kind,"TARGET")
+            self.file.write_bytes(b"changed")
+            return 0
+        self.manager.confirm=change
+        self.assertEqual(self.manager.run(dict(goal="pet-find count 변경해줘")),"FAILED")
+        self.assertEqual(self.file.read_bytes(),b"changed")
+        self.assertEqual(len(self.offers),1)
+
+    def test_pet_find_no_selection(self):
+        for value in (True,False,-1,30,None):
+            self.manager.confirm=lambda *a,**kw:value
+            with self.assertRaises(Cancelled):
+                self.manager.run(dict(goal="pet-find count 변경해줘"))
+            self.assertIn(b"731",self.file.read_bytes())
+
+    def test_pet_edit_restore_only(self):
+        original = self.file.read_bytes()
+        with patch.object(commands,"execute") as command:
+            self.assertEqual(self.manager.run(dict(goal='pet-edit "sample.txt" 2 2 값을 변경해줘')),"DONE")
+            self.assertEqual(self.actions,["PLAN","EDIT"])
+            self.assertEqual(self.file.read_bytes(),original.replace(b"731",b"732"))
+            self.assertIn("테스트 미실행",self.manager.task.plan_json["result"])
+            self.assertEqual(self.manager.run(dict(goal=f"undo {self.manager.task.id}")),"DONE")
+            self.assertEqual(self.file.read_bytes(),original)
+            command.assert_not_called()
+
+    def test_pet_edit_scope(self):
+        original = self.file.read_bytes()
+        for goal in ['"sample.txt" 1 1 수정','"sample.txt" 2 9 변경','"../sample.txt" 2 2 변경',
+                     '"sample.txt" 2 2 수정 /run test','"sample.txt" 2 2 수정 b.txt 3줄 변경']:
+            with self.subTest(goal=goal):
+                self.assertEqual(self.manager.run(dict(goal="pet-edit "+goal)),"FAILED")
+                self.assertEqual(self.file.read_bytes(),original)
+        self.assertNotIn("EDIT",self.actions)
+
+    def test_pet_edit_approval_conflict(self):
+        def changed(kind,msg,**details):
+            if kind=="EDIT":
+                self.file.write_bytes(b"someone else")
+            return True
+        self.manager.confirm=changed
+        self.assertEqual(self.manager.run(dict(goal='pet-edit "sample.txt" 2 2 수정')),"FAILED")
+        self.assertEqual(self.file.read_bytes(),b"someone else")
+
     def test_create_file(self):
         goal = 'create "src/new folder/a.txt" 한 줄 작성'
         self.assertEqual(self.manager.run(dict(goal=goal)), "DONE")

@@ -16,10 +16,10 @@ using Forms = System.Windows.Forms;
 using Shape = System.Windows.Shapes.Path;
 
 // 캐릭터 옆에 열리는 말풍선 대화창. 접어도 진행 중인 답변은 계속 받는다.
-sealed class Bubble : Window {
+sealed partial class Bubble : Window {
     const string First="AIPet";
-    static readonly string Current=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"data\aipet-room.txt");
-    static readonly string Chosen=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"data\aipet-project.txt");
+    static readonly string Current=PetPaths.File("aipet-room.txt");
+    static readonly string Chosen=PetPaths.File("aipet-project.txt");
     static readonly Regex AboutFiles=new Regex(@"[A-Za-z]:[\\/]|\.(py|cs|js|ts|java|md|txt|json|sql|pdf|docx|hwpx?)\b|파일|폴더|프로젝트|소스",RegexOptions.IgnoreCase);
     const int Recent=20;
     readonly Window pet;
@@ -49,7 +49,7 @@ sealed class Bubble : Window {
 
     // 같은 상태가 반복되면 다시 알리지 않는다. 완료와 오류는 잠깐 보여준 뒤 대기로 돌아간다.
     void Feel(string mood) {
-        string keep=mood=="think" || mood=="talk" ? mood : "idle";
+        string keep=mood=="think" || mood=="talk" || mood=="review" ? mood : "idle";
         if(keep==Mood && keep==mood) return;
         Mood=keep;
         if(Changed!=null) Changed(mood);
@@ -58,6 +58,12 @@ sealed class Bubble : Window {
     // 화면 구성을 읽고 입력과 접기 동작을 연결한다.
     public Bubble(Window owner) {
         pet=owner;
+        approvalDeadline.Tick+=(s,e)=>{
+            approvalDeadline.Stop();
+            if(active==null || pending==null) return;
+            Note("승인 시간이 만료되었습니다. 작업을 다시 요청하세요.",true);
+            Respond(active,pending,false);
+        };
         Mood="idle";
         Title="AIPet 대화";
         WindowStyle=WindowStyle.None;
@@ -81,6 +87,7 @@ sealed class Bubble : Window {
         fresh.Click+=(s,e)=>Reset();
         projects=(ComboBox)view.FindName("Projects");
         projects.SelectionChanged+=async (s,e)=>{ if(!filling) await Choose(); };
+        ConnectAdd();
         room=ReadRoom();
         int.TryParse(ReadText(Chosen),out project);
         send.Click+=async (s,e)=>{ if(busy) await Stop(); else await Ask(); };
@@ -135,6 +142,7 @@ sealed class Bubble : Window {
         loading=true;
         send.IsEnabled=fresh.IsEnabled=projects.IsEnabled=false;
         status.Text="대화 불러오는 중…";
+        CloseReaders();
         messages.Children.Clear();
         try {
             // 목록과 대화를 함께 불러오고, 고른 프로젝트가 없어졌으면 일반 대화로 돌아간다.
@@ -149,7 +157,7 @@ sealed class Bubble : Window {
             }
             var reply=await history;
             var rows=reply.rows ?? new PetTurn[0];
-            for(int i=Math.Max(0,rows.Length-Recent);i<rows.Length;i++) { Say(rows[i].prompt,true); Finish(Say(rows[i].answer,false),rows[i].sources); }
+            for(int i=Math.Max(0,rows.Length-Recent);i<rows.Length;i++) { Say(rows[i].prompt,true); Finish(Say(rows[i].answer,false),rows[i].sources,rows[i].id); }
             if(rows.Length==0) Welcome();
             loaded=true;
             scroll.ScrollToEnd();
@@ -179,15 +187,25 @@ sealed class Bubble : Window {
     async Task Ask() {
         string question=input.Text.Trim();
         if(question.Length==0 || busy || loading) return;
+        string goal=PetRequest.Parse(question);
+        if(goal!=null) {
+            if(goal=="" || project==0) {
+                Note(goal=="" ? PetRequest.Help : "위에서 작업할 프로젝트를 선택하거나 +로 폴더를 추가한 후 다시 보내세요.",true);
+                return;
+            }
+            input.Clear();
+            await FileAction(goal,question,false);
+            return;
+        }
         busy=true;
         projects.IsEnabled=false;
         send.Content="중지";
         input.Clear();
         Say(question,true);
         scroll.ScrollToEnd();
-        if(project==0 && !hinted && projects.Items.Count>1 && AboutFiles.IsMatch(question)) {
+        if(project==0 && !hinted && AboutFiles.IsMatch(question)) {
             hinted=true;
-            Note("일반 대화에서는 파일을 볼 수 없습니다. 파일에 관한 질문이면 위에서 프로젝트를 선택하세요.",false);
+            Note("일반 대화에서는 파일을 볼 수 없습니다. 파일에 관한 질문이면 위에서 프로젝트를 선택하거나 +로 폴더를 추가하세요.",false);
             scroll.ScrollToEnd();
         }
         PetSource[] sources=null;
@@ -210,7 +228,7 @@ sealed class Bubble : Window {
                     Feel("talk");
                     answer.AppendText(item.content);
                 } else if(item.type=="TOOL") { Feel("think"); Note("도구 · "+item.label+"  "+item.detail,false);
-                    if(item.preview_id>0) Note("말풍선에서는 파일을 저장할 수 없습니다. 수정하려면 우클릭 메뉴의 RA-Free 열기에서 같은 내용을 요청하세요.",false);
+                    if(item.preview_id>0) Note("저장하려면 파일과 줄을 지정해 요청하세요. 예) sample.txt 2줄을 hello로 변경해줘",false);
                 }
                 else if(item.type=="USAGE") phase="저장 중…";
                 else if(item.type=="COMPLETED" || item.type=="CANCELLED" || item.type=="ERROR") last=item;
@@ -227,7 +245,7 @@ sealed class Bubble : Window {
         send.IsEnabled=projects.IsEnabled=true;
         string total=" · "+(watch.ElapsedMilliseconds/1000.0).ToString("0.0")+"초";
         bool follow=AtEnd();
-        if(answer!=null) Finish(answer,failure==null && last!=null && last.type=="COMPLETED" ? sources : null);
+        if(answer!=null) Finish(answer,failure==null && last!=null && last.type=="COMPLETED" ? sources : null,last==null ? 0 : last.question_id);
         if(failure==null && last!=null && last.type=="COMPLETED") {
             if(last.finish_reason=="length") Note("출력 한도에 도달해 답변이 잘렸을 수 있습니다.",false);
             status.Text="저장 완료"+total;
@@ -256,9 +274,10 @@ sealed class Bubble : Window {
         room=First+" "+DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
         SaveText(Current,room);
         hinted=false;
+        CloseReaders();
         messages.Children.Clear();
         input.Clear();
-        Note("말풍선을 초기화했습니다. 이전 대화는 RA-Free에서 볼 수 있습니다.",false);
+        Note(PetPaths.Packaged ? "말풍선을 초기화했습니다. 이전 대화는 지우지 않았습니다." : "말풍선을 초기화했습니다. 이전 대화는 RA-Free에서 볼 수 있습니다.",false);
         Welcome();
         status.Text="초기화됨";
         // 아직 목록과 모델을 준비하지 않았으면 다음에 열 때 불러온다.
@@ -315,12 +334,12 @@ sealed class Bubble : Window {
 
     // 빈 대화에 지금 할 수 있는 일을 알린다.
     void Welcome() {
-        Note(project==0 ? "무엇을 도와드릴까요? 파일을 보려면 위에서 프로젝트를 선택하세요."
-            : "선택한 프로젝트의 파일을 찾아보고 답합니다. 무엇을 확인할까요?",false);
+        Note(project==0 ? "무엇을 도와드릴까요? 파일을 보려면 위에서 프로젝트를 선택하거나 +로 폴더를 추가하세요."
+            : "생성 예) docs/hello.txt 만들어줘. 인사말 한 줄\n수정 예) docs/hello.txt 1줄을 안녕으로 변경해줘\n자동 탐색 예) 로그인 오류 문구를 찾아서 고쳐줘",false);
     }
 
     // 끝난 답변에 서식을 적용하고 원문을 복사하는 버튼을 붙인다.
-    void Finish(TextBox answer,PetSource[] sources) {
+    void Finish(TextBox answer,PetSource[] sources,long questionId) {
         string text=answer.Text;
         if(text.Trim().Length==0) return;
         var frame=(Border)answer.Parent;
@@ -336,7 +355,15 @@ sealed class Bubble : Window {
             copy.Content="복사";
         };
         int place=messages.Children.IndexOf(frame)+1;
-        messages.Children.Insert(place,copy);
+        var actions=new StackPanel { Orientation=Orientation.Horizontal };
+        var open=ReaderButton("크게 보기",text,sources,questionId,null);
+        open.Width=78;
+        open.Height=24;
+        open.FontSize=11.5;
+        open.Margin=new Thickness(0,0,4,6);
+        actions.Children.Add(open);
+        actions.Children.Add(copy);
+        messages.Children.Insert(place,actions);
         if(sources==null || sources.Length==0) return;
         // 같은 범위는 한 번만, 최대 5곳까지 표시한다.
         var lines=sources.Select(x=>x.path+"  "+x.start+"~"+x.end+"줄").Distinct().ToArray();
@@ -345,11 +372,37 @@ sealed class Bubble : Window {
             Margin=new Thickness(6,-1,4,5),Foreground=Paint("#4B6584") });
     }
 
+    // 열었던 응답의 프로젝트와 대화방을 유지하고 동일한 창의 중복 생성을 막는다.
+    Button ReaderButton(string label,string text,PetSource[] sources,long questionId,string report) {
+        int owner=project;
+        string session=room;
+        var button=Choice(label);
+        PetReader reader=null;
+        button.Click+=(s,e)=>{
+            if(closing || owner!=project || session!=room) return;
+            if(reader!=null) {
+                if(reader.WindowState==WindowState.Minimized) reader.WindowState=WindowState.Normal;
+                reader.Activate();
+                return;
+            }
+            reader=new PetReader(text,sources,owner,session,questionId,report) { Owner=this, Topmost=Topmost };
+            reader.Closed+=(a,b)=>reader=null;
+            reader.Show();
+        };
+        return button;
+    }
+
+    // 다른 프로젝트나 대화로 이동할 때 이전 원문을 화면에 남기지 않는다.
+    void CloseReaders() {
+        foreach(var reader in OwnedWindows.OfType<PetReader>().ToArray()) reader.Close();
+    }
+
     // 생성 중인 답변에 중지를 요청하고 끝날 때까지 기다린다.
     async Task Stop() {
         var worker=active;
         if(worker==null) return;
         send.IsEnabled=false;
+        ClearApproval();
         phase="중지하는 중…";
         await worker.Cancel(10000);
     }
@@ -387,12 +440,14 @@ sealed class Bubble : Window {
     // 엔진이 보낸 오류는 그대로, 통신 실패는 점검할 위치로 안내한다.
     internal static string Reason(Exception ex) {
         return ex is InvalidOperationException && ex.Message.Contains("[") ? ex.Message
+            : PetPaths.Packaged ? "Python 연결 실패. AIPet.exe 옆의 runtime과 app 폴더를 확인하세요."
             : "Python 연결 실패. AIPet.exe가 .venv와 desktop_bridge.py가 있는 프로젝트 폴더에 있는지 확인하세요.";
     }
 
     // 캐릭터를 종료할 때 진행 중인 작업에 종료를 알리고 창을 닫는다.
     public void Shutdown() {
         closing=true;
+        ClearApproval();
         clock.Stop();
         if(active!=null) active.Disconnect();
         if(warmup!=null) warmup.Disconnect();

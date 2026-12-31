@@ -9,9 +9,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 import os
+from .. import paths
+from ..paths import ROOT
 
-ROOT = Path(__file__).resolve().parents[2]
-DB = ROOT / "data" / "ra_free.db"
+DB = paths.DATA / "ra_free.db"
 
 
 # 초기 스키마 파일의 SQL 구문을 순서대로 실행한다.
@@ -22,9 +23,11 @@ def create_tables(execute):
             execute(statement)
 
 
-# 모듈 단독 실행에서도 기본 DB 설정만 읽는다. 테스트용 명시 경로는 계속 SQLite다.
+# 모듈 단독 실행에서도 기본 DB 설정만 읽는다. 배포판과 테스트용 명시 경로는 항상 SQLite다.
 def backend():
-    env = ROOT / ".env"
+    if paths.PACKAGED:
+        return "sqlite"
+    env = paths.ENV
     if env.is_file():
         for line in env.read_text(encoding="utf-8-sig").splitlines():
             name, sep, value = line.partition("=")
@@ -69,7 +72,8 @@ def initialize(path=DB):
         from .repositories.runs import recover
         with Session(db_engine(path)) as db, db.begin():
             recover(db)
-            projects.register(db, "RA-Free", str(ROOT))
+            if not paths.PACKAGED:
+                projects.register(db, "RA-Free", str(ROOT))
             for code in ("ollama", "openai", "anthropic", "gemini"):
                 providers.register(db, code, code == "ollama")
             model_id = models.resolve(db, "ollama", "qwen3:4b-instruct")

@@ -7,10 +7,10 @@ using System.Web.Script.Serialization;
 
 // 말풍선에 필요한 대화, 단건 응답과 스트리밍 이벤트만 읽는다.
 public class PetSource { public string path; public int start, end; }
-public class PetTurn { public string prompt, answer; public PetSource[] sources; }
+public class PetTurn { public long id; public string prompt, answer; public PetSource[] sources; }
 // 연결 진단 한 건의 상태와 안내
 public class PetCheck { public string name, state, detail; }
-public class PetReply { public string error, model; public string[] names; public PetCheck[] checks; public PetTurn[] rows; public PetProject[] projects; }
+public class PetReply { public string error, model, content; public string[] names; public PetCheck[] checks; public PetTurn[] rows; public PetProject[] projects; }
 
 // 선택할 수 있는 프로젝트. id가 0이면 파일을 보지 않는 일반 대화다.
 public class PetProject {
@@ -20,7 +20,9 @@ public class PetProject {
     // 선택 목록에 이름과 색인된 파일 수를 표시한다.
     public override string ToString() { return id==0 ? name : name+(files>0 ? " ("+files+"개 파일)" : " (색인 전)"); }
 }
-public class PetPacket { public string type, request_id, content, code, message, finish_reason, label, detail; public long preview_id; public PetSource[] sources; }
+// 엔진이 원문으로 확인한 변경 후보. 화면은 순번만 회신한다.
+public class PetCandidate { public string path,reason,excerpt; public int start,end; }
+public class PetPacket { public int project_id,done,total; public PetReport report; public PetCandidate[] candidates; public string type, request_id, content, code, message, finish_reason, label, detail; public long preview_id,task_id,question_id; public long? exit_code; public int elapsed_ms; public string name,approval,target,encoding,diff,state; public PetSource[] sources; }
 
 // 요청 하나를 맡는 Python 자식 프로세스의 통신과 중지를 관리한다.
 sealed class PetEngine {
@@ -33,11 +35,10 @@ sealed class PetEngine {
     // 정상 중지에 응답하지 않아 강제로 종료했는지 알려준다.
     public bool Forced { get; private set; }
 
-    // 실행 파일 옆의 가상환경 Python을 창 없이 실행하는 설정을 만든다.
+    // 개발용 또는 배포판의 Python을 창 없이 실행하는 설정을 만든다.
     static ProcessStartInfo Python(string arguments) {
-        string root=AppDomain.CurrentDomain.BaseDirectory;
-        return new ProcessStartInfo(Path.Combine(root,@".venv\Scripts\python.exe"),"-X utf8 desktop_bridge.py"+arguments) {
-            WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,StandardOutputEncoding=Encoding.UTF8,
+        return new ProcessStartInfo(PetPaths.Python,"-X utf8 desktop_bridge.py"+arguments) {
+            WorkingDirectory=PetPaths.Engine,UseShellExecute=false,CreateNoWindow=true,StandardOutputEncoding=Encoding.UTF8,
             RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true
         };
     }
@@ -95,6 +96,16 @@ sealed class PetEngine {
             var drain=process.StandardError.BaseStream.CopyToAsync(Stream.Null);
             Write(process,request);
             if(cancelled) Write(process,new { action="cancel" });
+        }
+    }
+
+    // 검토한 작업과 동일한 브리지에만 응답을 전달한다.
+    public void Respond(string approval,bool accepted,int selection=-1) {
+        lock(gate) {
+            if(cancelled || finished || process==null) return;
+            try { Write(process,new { action="approve_command",approval,approved=accepted,selection }); }
+            catch(IOException) { Disconnect(); }
+            catch(InvalidOperationException) { Disconnect(); }
         }
     }
 

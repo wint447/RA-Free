@@ -17,9 +17,9 @@ sealed class PetOptions {
     };
 
     // 저장한 값 중 아는 항목만 읽고 나머지는 기본값을 쓴다.
-    public PetOptions(string root) {
+    public PetOptions(string data) {
         Size=100;
-        path=Path.Combine(root,@"data\aipet-options.txt");
+        path=Path.Combine(data,"aipet-options.txt");
         try {
             if(!File.Exists(path)) return;
             foreach(string line in File.ReadAllLines(path)) {

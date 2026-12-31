@@ -25,12 +25,12 @@ STREAMING = ("ollama", "gemini")
 
 
 # 일반 응답과 스트리밍에서 동일한 설정과 컨텍스트 검사를 사용한다.
-def prepare(provider, session, prompt, db, project_id, task, overhead=None, reading=False):
+def prepare(provider, session, prompt, db, project_id, task, overhead=None, reading=False, standalone=False):
     if not prompt.strip() or not session.strip():
         raise ValueError("세션 이름과 질문을 입력하세요.")
     model, _ = settings(provider, db)
     scope = (provider, model, session)
-    return scope, build(db, scope, prompt, project_id, task, overhead, reading)
+    return scope, build(db, scope, prompt, project_id, task, overhead, reading, standalone)
 
 
 # 도구 설명이 차지할 토큰. 150은 모델 템플릿이 붙이는 안내문이다.
@@ -126,7 +126,7 @@ def chat(provider, session, prompt, db=DB, *, project_id=None, task=None, source
 # 모델 응답을 조각별로 전달하고 완료 신호가 확인된 대화만 저장한다. 외부 제공자는 승인 검사(check)가 필수다.
 # 승인이 필요한 도구는 approve가 True를 반환할 때만 실행한다.
 def stream_chat(provider, session, prompt, db=DB, *, project_id=None, task=None,
-                cancel=None, check=None, approve=None, agent=None) -> Iterator[StreamEvent]:
+                cancel=None, check=None, approve=None, agent=None, standalone=False) -> Iterator[StreamEvent]:
     cancel = cancel or Cancellation()
     started = monotonic()
     with request_scope() as rid:
@@ -156,7 +156,7 @@ def stream_chat(provider, session, prompt, db=DB, *, project_id=None, task=None,
         try:
             scope, context = prepare(provider, session, prompt, db, project_id, task,
                                      (lambda budget: tool_reserve(budget, tools, definitions)) if tools else None,
-                                     any(tool.name == "read_file" for tool in tools))
+                                     any(tool.name == "read_file" for tool in tools), standalone)
         except ContextOverflow:
             if not tools:
                 raise
@@ -273,13 +273,18 @@ def stream_chat(provider, session, prompt, db=DB, *, project_id=None, task=None,
             {"cost": cost(provider, scope[1], usage["input_tokens"], usage["output_tokens"])} if outside else {}))
         if agent is not None:
             cancel.check()
+            # 탐색 근거의 해시는 같은 작업 안에서만 대조한다.
+            if getattr(agent,"read_evidence",None) is not None:
+                agent.read_evidence=list(context.evidence)
             run.finish("COMPLETED")
         else:
             if not cancel.finish():
                 raise Cancelled
             tokens = {key: usage[key] for key in ("input_tokens", "output_tokens")}
-            repository.save(db, scope, prompt, answer, elapsed, project_id=project_id,
-                            context=context, tokens=tokens, run=run)
+            question_id = repository.save(db, scope, prompt, answer, elapsed, project_id=project_id,
+                                          context=context, tokens=tokens, run=run)
+            if question_id is not None:
+                details["question_id"] = question_id
         outcome = "COMPLETED"
         details["finish_reason"] = usage["finish_reason"]
     except Cancelled:

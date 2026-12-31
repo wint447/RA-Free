@@ -304,12 +304,15 @@ def ask_external(req, emit, token, db):
               duration_ms=round((time.monotonic() - started) * 1000)))
 
 
-# 관리 화면에 파일 검사 진행률과 최종 커밋 결과를 전달한다.
+# 파일 검사 진행률과 최종 커밋 결과를 전달한다. path가 있으면 그 폴더를 먼저 등록한다.
 def reindex(req, emit, token, db):
     key = project_of(req)
+    if not key and isinstance(req.get("path"), str):
+        token.check()
+        key = rag.register(db, req["path"])
     if not key:
         raise ValueError("프로젝트를 선택하세요.")
-    emit(dict(type="START"))
+    emit(dict(type="START", project_id=key))
     excluded = []
 
     def report(done, total):
@@ -370,7 +373,11 @@ def agent_request(req, db, emit, token, replies):
             except Empty:
                 continue
             if answer.get("approval") == nonce:
-                return answer.get("approved") is True and time.monotonic() < deadline
+                if answer.get("approved") is not True or time.monotonic() >= deadline:
+                    return False
+                if kind=="TARGET":
+                    return answer.get("selection")
+                return True
         return False
 
     state = Manager(db, project, emit, confirm, token).run(req)
@@ -462,6 +469,13 @@ def serve_stream(fd, out, db=DB):
                 except Cancelled:
                     event("command.cancelled")
                     raise
+                if "task_id" in req:
+                    try:
+                        commands.saved_target(req, db, item.root)
+                    except (ValueError, LookupError, OSError):
+                        result["content"] = "검증 중 저장 파일 또는 프로젝트가 변경되었습니다. 결과를 다시 확인하세요.\n"+result["content"]
+                        if result["state"]=="passed":
+                            result["state"]="changed"
                 # 원문과 경로, 승인 번호는 진단 로그에 남기지 않는다.
                 event("command." + item.kind + "." + result["state"], status=result["exit_code"])
                 emit(dict(type="COMPLETED", **result))

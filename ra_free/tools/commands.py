@@ -1,5 +1,6 @@
 """프로젝트 검증 전용 실행기. 사용자가 검토한 고정 인자만 셸 없이 실행한다."""
 from dataclasses import dataclass
+from hashlib import sha256
 import os
 import json
 from pathlib import Path
@@ -12,7 +13,10 @@ from threading import Event, Thread
 from time import monotonic
 
 from ..core.cancellation import Cancelled
+from ..database import db_engine
+from ..database.repositories import tasks
 from ..rag.index import project_root
+from ..rag.verification import read_verified
 from ..rag.scanner import safe_path
 from .registry import load
 
@@ -214,12 +218,39 @@ def review_text(item):
             "프로젝트 코드가 사용자 권한으로 실행되어 파일을 변경하거나 네트워크를 사용할 수 있습니다. 신뢰하는 프로젝트만 실행하세요.")
 
 
+def saved_target(req, db, root):
+    """말풍선이 참조한 저장 작업과 현재 파일이 같은 프로젝트·내용인지 확인한다."""
+    if "task_id" not in req:
+        return None
+    key = req["task_id"]
+    if type(key) is not int or not 0 < key < 2**63:
+        raise ValueError("작업 번호가 올바르지 않습니다.")
+    task = tasks.get(db_engine(db),req["project_id"],key)
+    meta = task.plan_json
+    expected = None
+    if meta.get("creation")=="create" and meta.get("creation_verified"):
+        expected = meta.get("expected")
+    elif meta.get("pet_edit") and meta.get("saved"):
+        expected = meta.get("applied")
+    if (task.state!="DONE" or not task.target_path or not expected or meta.get("root")!=str(root)
+            or project_root(db,req["project_id"])!=root):
+        raise ValueError("현재 프로젝트의 저장 완료된 파일 작업을 선택하세요.")
+    _, raw = read_verified(root,task.target_path)
+    if raw is None or sha256(raw).hexdigest()!=expected:
+        raise ValueError("저장 이후 파일이 변경되었거나 접근할 수 없습니다. 현재 내용을 확인하세요.")
+    return task.target_path
+
+
 def confirm(req, db, emit, lines, token):
     """같은 EXE 연결에서 검토한 명령만 한 번 승인받는다."""
     project, kind = req.get("project_id"), req.get("kind")
     item = plan(db, project, kind)
     nonce = secrets.token_hex(24)
-    emit(dict(type="COMMAND_REVIEW", approval=nonce, message=review_text(item)))
+    path = saved_target(req,db,item.root)
+    message = review_text(item)
+    if path:
+        message = f"작업 #{req['task_id']} · {path}\n검증 범위는 프로젝트 전체입니다.\n\n" + message
+    emit(dict(type="COMMAND_REVIEW", approval=nonce, message=message))
     started = monotonic()
     try:
         answer = json.loads(next(lines, b"{}"))
@@ -230,4 +261,5 @@ def confirm(req, db, emit, lines, token):
         raise Cancelled
     if monotonic()-started > 300 or plan(db, project, kind) != item:
         raise ValueError("승인이 만료됐거나 실행 정보가 바뀌었습니다. 다시 확인하세요.")
+    saved_target(req,db,item.root)
     return item

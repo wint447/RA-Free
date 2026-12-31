@@ -33,6 +33,25 @@ class ManagerTests(unittest.TestCase):
         result = bridge.handle(self.req, self.db)
         return dict(self.req, action="preview", position=1, question=result["rows"][0]["id"])
 
+    # 다른 답변이 뒤이어도 완료 이벤트가 가리키는 질문의 원문만 조회한다.
+    def test_pet_stream_source(self):
+        from ra_free.engine import stream_chat
+        def answer(*args,**kwargs):
+            yield "DELTA",dict(content="ok")
+            yield "USAGE",dict(input_tokens=10,output_tokens=2,finish_reason="stop")
+        with patch("ra_free.engine.stream",answer), patch("ra_free.engine.available_tools",return_value=[]):
+            events=list(stream_chat("ollama","room","login_user",self.db,project_id=self.key))
+        self.assertEqual(events[-1]["type"],"COMPLETED")
+        qid=events[-1]["question_id"]
+        self.assertNotEqual(qid,self.reference()["question"])
+        request=dict(self.req,action="preview",question=qid,position=1)
+        self.assertIn("def login_user",bridge.handle(request,self.db)["content"])
+        with self.assertRaises(ValueError):
+            bridge.handle(dict(request,session="wrong"),self.db)
+        self.file.write_text("new version","utf8")
+        with self.assertRaises(ValueError):
+            bridge.handle(request,self.db)
+
     def test_report(self):
         result = bridge.handle(self.req, self.db)
         self.assertEqual(result["entries"], [dict(path="example.py", chunks=1, vectors=0)])
@@ -73,6 +92,23 @@ class ManagerTests(unittest.TestCase):
         with self.assertRaises(Cancelled):
             bridge.reindex(self.req, stop, token, self.db)
         self.assertEqual(index.refresh(self.db, self.key)["updated"], 1)
+
+    # 말풍선은 폴더 경로만 보내 등록과 색인을 한 번에 요청한다.
+    def test_register_folder(self):
+        folder = self.root.parent / "새 폴더"
+        folder.mkdir()
+        count = len(index.projects(self.db))
+        (folder / "memo.txt").write_text("hello", "utf8")
+        for updated in (1, 0):
+            events = []
+            bridge.reindex(dict(path=str(folder)), events.append, Cancellation(), self.db)
+            self.assertNotEqual(events[0]["project_id"], self.key)
+            self.assertEqual((events[-1]["report"]["files"], events[-1]["report"]["updated"]), (1, updated))
+        self.assertEqual(len(index.projects(self.db)), count + 1)
+        for wrong in ("", "folder", str(self.file), folder.anchor, 3, None):
+            with self.assertRaises(ValueError):
+                bridge.reindex(dict(path=wrong), events.append, Cancellation(), self.db)
+        self.assertEqual(len(index.projects(self.db)), count + 1)
 
     def test_reindex(self):
         self.file.write_text("changed", "utf8")

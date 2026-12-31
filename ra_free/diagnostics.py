@@ -14,8 +14,9 @@ from uuid import uuid4
 from sqlalchemy.exc import SQLAlchemyError
 from .core.cancellation import Cancelled
 from .core.token_manager import ContextOverflow
+from .paths import LOGS
 
-LOG_DIR = Path(__file__).resolve().parents[1] / "logs"
+LOG_DIR = LOGS
 _request = ContextVar("request_id", default=None)
 _cleaned = None
 _log_write = Lock()

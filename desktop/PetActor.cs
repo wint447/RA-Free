@@ -27,17 +27,17 @@ sealed class PetActor {
     static readonly string[] Moods={"wave","think","talk","done","smile","sit","error"};
 
     // 그림과 저장한 캐릭터 선택을 읽고 전체 움직임의 기준점을 발밑에 둔다.
-    public PetActor(Canvas view,string root) {
+    public PetActor(Canvas view,string data) {
         pet=view;
         body=(Canvas)pet.FindName("Body");
         basic=(Canvas)pet.FindName("Basic");
-        choice=Path.Combine(root,@"data\aipet-character.txt");
+        choice=Path.Combine(data,"aipet-character.txt");
         var all=new TransformGroup();
         all.Children.Add(stretch);
         all.Children.Add(tilt);
         all.Children.Add(lift);
         body.RenderTransform=all;
-        LoadSkin(Path.Combine(root,@"data\skins\AIPet.png"));
+        LoadSkin(Path.Combine(data,@"skins\AIPet.png"));
         bool useBasic=false;
         try { useBasic=File.Exists(choice) && File.ReadAllText(choice).Trim()=="basic"; }
         catch(IOException) {} catch(UnauthorizedAccessException) {}
@@ -155,6 +155,7 @@ sealed class PetActor {
         Reset();
         double hold=0;
         switch(next) {
+            case "review": Pose(15,-100,12,"eyes",false); Sway(tilt,RotateTransform.AngleProperty,-5,5,1.6); break;
             case "think": Pose(20,-128,9,"eyes",false); Sway(tilt,RotateTransform.AngleProperty,-3,3,1.1); break;
             case "talk":
                 Pose(55,-55,0,"eyes",false);

@@ -100,6 +100,43 @@ class BridgeTests(unittest.TestCase):
         self.assertNotIn("private-example", logs)
         self.assertNotIn(project.name + "/tests", logs)
 
+    # 검증 승인 전후로 저장한 파일이 바뀌면 실행 또는 성공 판정을 차단한다.
+    def test_pet_verify_target(self):
+        from ra_free.rag.index import register
+        from ra_free.agent.manager import Manager
+        from ra_free.core.cancellation import Cancellation
+        project=self.root/"app"
+        (project/"tests").mkdir(parents=True)
+        target=project/"saved.txt"
+        marker=project/"called"
+        script=project/"tests/test_pet.py"
+        script.write_text("import unittest\nfrom pathlib import Path\nclass Demo(unittest.TestCase):\n"
+                          " def test_file(self):\n  Path('called').touch()\n  Path('saved.txt').write_text('edited')\n","utf8")
+        db=self.root/"test.db"
+        key=register(db,str(project))
+        with patch.dict(os.environ,{"OLLAMA_MODEL":"demo"}):
+            manager=Manager(db,key,lambda item:None,lambda *a,**kw:True,Cancellation())
+            self.assertEqual(manager.run(dict(goal='create "saved.txt"')),"DONE")
+        req=dict(action="command",project_id=key,kind="test",task_id=manager.task.id)
+        for changed in (True,False):
+            target.write_bytes(b"")
+            child=self.spawn(req)
+            review=json.loads(child.stdout.readline())
+            self.assertEqual(review["type"],"COMMAND_REVIEW")
+            self.assertIn("saved.txt",review["message"])
+            if changed:
+                target.write_bytes(b"different")
+            self.write(child,dict(action="approve_command",approved=True,approval=review["approval"]))
+            result=self.rest(child)[-1]
+            if changed:
+                self.assertEqual(result["type"],"ERROR")
+                self.assertFalse(marker.exists())
+            else:
+                self.assertTrue(marker.exists())
+                self.assertEqual(result["state"],"changed")
+        outcome=self.rest(self.spawn(req))[-1]
+        self.assertEqual(outcome["type"],"ERROR")
+
     # 계획 전용 경로에는 저장·명령 승인이 없고 재접속 후 작업 목록에 남는다.
     def test_agent_plan_and_history(self):
         from ra_free.rag.index import register
@@ -112,6 +149,45 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(events[-1].get("state"), "DONE", events[-1])
         history = self.rest(self.spawn(dict(action="agent",project_id=key,mode="tasks")))
         self.assertIn("파일 확인", history[1]["message"])
+
+    # 말풍선의 작업 번호와 일회용 응답이 생성·취소·복원까지 이어지는지 검사한다.
+    def test_pet_create_restore(self):
+        from ra_free.rag.index import register
+        project = self.root/"pet"
+        project.mkdir()
+        key = register(self.root/"test.db", str(project))
+        target = project/"회의 자료"/"a.txt"
+
+        def run(goal, accept):
+            child = self.spawn(dict(action="agent", project_id=key, mode="agent", goal=goal, session="AIPet"))
+            seen, ids = [], set()
+            for line in child.stdout:
+                event = json.loads(line)
+                if event["type"]=="TASK":
+                    ids.add(event["task_id"])
+                if event["type"]=="AGENT_REVIEW":
+                    if seen:
+                        self.assertNotEqual(seen[0], event["approval"])
+                        self.write(child,dict(action="approve_command",approval=seen[0],approved=True))
+                    self.assertEqual(event["name"], "EDIT" if seen else "PLAN")
+                    seen.append(event["approval"])
+                    self.assertEqual(target.exists(),goal.startswith("undo"))
+                    self.write(child,dict(action="approve_command",approval=seen[-1],approved=accept or len(seen)==1))
+            self.assertEqual(child.wait(5),0)
+            self.assertEqual(len(ids),1)
+            self.assertEqual(len(seen),2)
+            self.assertEqual(event["type"],"COMPLETED" if accept else "CANCELLED")
+            if accept:
+                self.assertEqual(event["state"],"DONE")
+            return ids.pop()
+
+        goal='create "회의 자료/a.txt"'
+        run(goal,False)
+        self.assertFalse(target.parent.exists())
+        created=run(goal,True)
+        self.assertEqual(target.read_bytes(),b"")
+        run(f"undo {created}",True)
+        self.assertFalse(target.parent.exists())
 
     # 스트리밍 요청을 시작한다.
     def ask(self, prompt):

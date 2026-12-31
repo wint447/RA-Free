@@ -56,3 +56,6 @@ def save(path, scope, prompt, answer, duration_ms, *, project_id=None, context=N
             if context.summary:
                 through_id, content = context.summary
                 db.merge(Summary(session_id=sid, through_id=through_id, content=content))
+        # 출처를 다시 열 때 최신 대화가 아니라 이 답변과 짝을 이루는 질문을 찾는다.
+        if context and context.evidence:
+            return reply.reply_to

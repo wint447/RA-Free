@@ -114,9 +114,9 @@ sealed class PetSettings : Window {
         checks.Children.Add(row);
     }
 
-    // 실행 파일 옆의 진단 로그 폴더를 연다.
+    // 진단 로그 폴더를 연다.
     void OpenLogs() {
-        string folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"logs");
+        string folder=PetPaths.Logs;
         if(!Directory.Exists(folder)) { result.Text="아직 로그가 없습니다."; return; }
         using(Process.Start(new ProcessStartInfo("explorer.exe","\""+folder+"\"") { UseShellExecute=true })) {}
     }

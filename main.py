@@ -4,7 +4,8 @@ import os
 import sys
 import sqlite3
 from sqlalchemy.exc import SQLAlchemyError
-from ra_free.engine import DB, ROOT, chat
+from ra_free.engine import DB, chat
+from ra_free.paths import ENV
 from ra_free.engine import stream_chat
 from contextlib import closing
 from ra_free.providers import PROVIDERS, settings
@@ -12,7 +13,7 @@ from ra_free.providers import PROVIDERS, settings
 
 # 시스템 환경 변수를 유지하면서 .env의 누락된 설정을 불러온다.
 def load_env():
-    path = ROOT / ".env"
+    path = ENV
     if path.exists():
         for line in path.read_text(encoding="utf-8-sig").splitlines():
             name, sep, value = line.partition("=")

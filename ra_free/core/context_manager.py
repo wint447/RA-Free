@@ -43,7 +43,7 @@ def load_budget(db, provider, name):
 
 
 # 지침과 질문을 보존하고 프로젝트 파일, 기억, 최근 대화 쌍, 압축 기록을 예산 안에서 배치한다.
-def build(path, scope, prompt, project_id=None, task=None, overhead=None, reading=False):
+def build(path, scope, prompt, project_id=None, task=None, overhead=None, reading=False, standalone=False):
     repository.ensure_ready(path)
     local = scope[0] == "ollama"
     with Session(db_engine(path)) as db:
@@ -73,7 +73,7 @@ def build(path, scope, prompt, project_id=None, task=None, overhead=None, readin
         raise ContextOverflow("지침과 질문이 입력 예산을 초과했습니다. 내용을 줄이거나 나눠 주세요.")
     # 파일 조각은 남은 입력 공간의 60%까지만 사용하고 외부 제공자에는 전달하지 않는다.
     sources = []
-    if local and project_id is not None:
+    if local and project_id is not None and not standalone:
         room = (budget.context - budget.output - budget.estimate(render())) * 3 // 5
         # 파일과 줄을 지정한 질문은 비슷한 조각 대신 그 줄만 근거로 사용한다.
         enabled, disabled = tool_settings(path)

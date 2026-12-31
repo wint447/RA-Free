@@ -16,14 +16,13 @@ using Forms = System.Windows.Forms;
 
 // 별도 WPF 캐릭터 창. 클릭하면 말풍선 대화창을 열고 접는다.
 sealed class AIPet : Window {
-    static readonly string Root=Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-    static readonly string Saved=Path.Combine(Root,@"data\aipet-position.txt");
-    readonly string chat = Path.Combine(Root,"RA-Free.exe");
+    static readonly string Saved=PetPaths.File("aipet-position.txt");
+    readonly string chat = Path.Combine(PetPaths.Program,"RA-Free.exe");
     readonly Canvas pet;
     readonly Bubble bubble;
     readonly Border badge;
     readonly PetActor actor;
-    readonly PetOptions options=new PetOptions(Root);
+    readonly PetOptions options=new PetOptions(PetPaths.Data);
     readonly PetWalker walker;
     readonly DispatcherTimer watch=new DispatcherTimer { Interval=TimeSpan.FromSeconds(1.5) };
     static readonly string[] Labels={"말풍선 열기/접기","말풍선 초기화","RA-Free 열기","캐릭터 바꾸기","산책","자리 고정","위치 초기화","숨기기","설정","종료"};
@@ -53,7 +52,7 @@ sealed class AIPet : Window {
         SizeToContent=SizeToContent.WidthAndHeight;
         using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Pet.xaml"))
             pet=(Canvas)XamlReader.Load(stream);
-        actor=new PetActor(pet,Root);
+        actor=new PetActor(pet,PetPaths.Data);
         Content=pet;
         Cursor=Cursors.Hand;
         ToolTip="클릭 · 말풍선 열기/접기    끌기 · 이동    우클릭 · 메뉴";
@@ -68,8 +67,13 @@ sealed class AIPet : Window {
         Canvas.SetTop(badge,4);
         pet.Children.Add(badge);
         bubble.Finished+=Notify;
-        bubble.Changed+=mood=>{walker.Halt();actor.React(mood);};
-        bubble.IsVisibleChanged+=(s,e)=>{if(bubble.IsVisible) {badge.Visibility=Visibility.Hidden;walker.Halt();}};
+        bubble.Changed+=mood=>{
+            walker.Halt();
+            actor.React(mood);
+            if(settings!=null) settings.IsEnabled=!bubble.Working;
+            ShowPending();
+        };
+        bubble.IsVisibleChanged+=(s,e)=>{if(bubble.IsVisible) {badge.Visibility=Visibility.Hidden;walker.Halt();} else ShowPending();};
         pet.LayoutTransform=new ScaleTransform(options.Size/100.0,options.Size/100.0);
         Restore();
         MouseEnter+=(s,e)=>walker.Halt();
@@ -132,6 +136,7 @@ sealed class AIPet : Window {
 
     // 설정 창은 하나만 열고 이미 있으면 앞으로 가져온다.
     void OpenSettings() {
+        if(bubble.Working) return;
         if(settings==null) {
             settings=new PetSettings(options,Apply,Resize,ActionFor,actor.HasSkin);
             settings.Closed+=(s,e)=>settings=null;
@@ -139,6 +144,14 @@ sealed class AIPet : Window {
         }
         if(settings.WindowState==WindowState.Minimized) settings.WindowState=WindowState.Normal;
         settings.Activate();
+    }
+
+    // 접혀 있는 동안에는 캐릭터에 승인 요청을 표시한다.
+    void ShowPending() {
+        if(bubble.IsVisible || bubble.Mood!="review") return;
+        ((TextBlock)badge.Child).Text="?";
+        badge.Background=Brushes.DarkSlateBlue;
+        badge.Visibility=Visibility.Visible;
     }
 
     // 기본 위치는 주 모니터 작업 영역의 오른쪽 아래다.
@@ -191,7 +204,7 @@ sealed class AIPet : Window {
 
     // 말풍선을 쓰는 중에는 숨기지 않는다. 전체 화면이 끝나면 다시 표시한다.
     void CheckScreen() {
-        covered=options["fullscreen"] && !bubble.IsVisible && !dragging && FullScreen.Covers(Screen());
+        covered=options["fullscreen"] && bubble.Mood!="review" && !bubble.IsVisible && !dragging && FullScreen.Covers(Screen());
         Present();
     }
 
@@ -265,7 +278,7 @@ sealed class AIPet : Window {
         else if(label=="RA-Free 열기") OpenChat();
         else if(label=="캐릭터 바꾸기") {
             if(actor.HasSkin) actor.Switch();
-            else MessageBox.Show(this,"data\\skins\\AIPet.png에 개인 이미지를 넣고 다시 실행하면 바꿀 수 있습니다.","캐릭터 바꾸기");
+            else MessageBox.Show(this,PetPaths.File("skins\\AIPet.png")+"에 개인 이미지를 넣고 다시 실행하면 바꿀 수 있습니다.","캐릭터 바꾸기");
         } else if(label=="동작 보기") actor.Preview();
         else Talk();
     }
@@ -282,7 +295,7 @@ sealed class AIPet : Window {
         actor.Start();
         var menu=new Forms.ContextMenuStrip();
         foreach(var label in Labels)
-            menu.Items.Add(label,null,(s,e)=>ActionFor(label));
+            if(label!="RA-Free 열기" || !PetPaths.Packaged) menu.Items.Add(label,null,(s,e)=>ActionFor(label));
         tray=new Forms.NotifyIcon { Icon=System.Drawing.SystemIcons.Application,Text="AIPet",ContextMenuStrip=menu,Visible=true };
         menu.Opening+=(s,e)=>{ foreach(Forms.ToolStripMenuItem item in menu.Items) item.Checked=Checked(item.Text); };
         tray.DoubleClick+=(s,e)=>Talk();
@@ -317,19 +330,26 @@ sealed class AIPet : Window {
         var desktop=new StringBuilder(256);
         int needed;
         GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()),2,desktop,desktop.Capacity*2,out needed);
-        return @"Local\RA-Free-AIPet-"+desktop+"-"+Root.ToLowerInvariant().Replace('\\','/');
+        return @"Local\RA-Free-AIPet-"+desktop+"-"+(PetPaths.Packaged ? PetPaths.Data : PetPaths.Program).ToLowerInvariant().Replace('\\','/');
     }
 
     // 자체 점검 또는 데스크톱당 한 개의 캐릭터를 실행한다.
     [STAThread]
     static int Main(string[] args) {
         // 말풍선을 연 적이 없어도 캐릭터를 닫으면 프로세스를 끝낸다.
+        string problem=PetPaths.Prepare();
+        if(problem!=null) {
+            if(args.Length==0) MessageBox.Show(problem,"AIPet 시작 오류");
+            return 2;
+        }
         var app=new Application { ShutdownMode=ShutdownMode.OnMainWindowClose };
         var window=new AIPet();
         if(args.Length==1 && args[0]=="--check") {
             var body=window.pet.FindName("Body") as Canvas;
-            bool custom=File.Exists(Path.Combine(Root,@"data\skins\AIPet.png"));
-            return body!=null && window.bubble.Ready && new PetSettings(window.options,x=>{},x=>{},x=>{},false).Content!=null && body.RenderTransform is TransformGroup && File.Exists(window.chat)
+            bool custom=File.Exists(PetPaths.File(@"skins\AIPet.png"));
+            var review=new PetReview(new PetPacket { target="sample.txt",diff="+hello",encoding="UTF-8" },false);
+            var reader=new PetReader("check",null,0,"check",0);
+            return reader.Content!=null && !review.Accepted && body!=null && window.bubble.Ready && new PetSettings(window.options,x=>{},x=>{},x=>{},false).Content!=null && body.RenderTransform is TransformGroup && (PetPaths.Packaged ? File.Exists(PetPaths.Python) : File.Exists(window.chat))
                 && (!custom || window.actor.HasSkin) ? 0 : 1;
         }
         bool first;

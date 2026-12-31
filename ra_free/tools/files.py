@@ -189,8 +189,8 @@ def compare_lines(path, lines, args):
     text = args["replacement"].replace("\r\n", "\n")
     new = text.removesuffix("\n").split("\n") if text else []
     old = lines[start - 1:end]
-    # 한 줄 교체에서 모델이 선행 공백을 생략하면 원본의 탭과 공백을 유지한다.
-    if len(old) == len(new) == 1 and new[0] and not new[0][0].isspace():
+    # 한 줄 교체나 동일한 줄을 하나로 줄일 때 모델이 선행 공백을 생략하면 원본의 탭과 공백을 유지한다.
+    if len(new) == 1 and len(set(old)) == 1 and new[0] and not new[0][0].isspace():
         new[0] = old[0][:len(old[0]) - len(old[0].lstrip(" \t"))] + new[0]
     if old == new:
         raise ValueError("원본과 같습니다.")

@@ -83,7 +83,10 @@ def run(manager):
     manager.move("PROPOSING")
     data = b""
     if instruction:
-        answer, _, _ = manager.ask("새 파일의 전체 내용만 출력하세요. 설명, 코드 펜스, 도구 호출 없이 작성하세요.\n" + instruction, set())
+        # 독립적인 글쓰기에는 관련 없는 프로젝트 검색 결과를 첨부하지 않는다.
+        standalone = name.lower().endswith(".txt") and not re.search(
+            r"참고|자료|기반|파일|프로젝트|코드|문서|로그|요약|검색|읽어|이전|대화|출처|바탕|정리|[.]\w+", instruction)
+        answer, _, _ = manager.ask("새 파일의 전체 내용만 출력하세요. 설명, 코드 펜스, 도구 호출 없이 작성하세요.\n" + instruction, set(), standalone=standalone)
         data = content(answer)
     digest = sha256(data).hexdigest()
     manager.move("WAIT_EDIT", meta={"expected":digest})
