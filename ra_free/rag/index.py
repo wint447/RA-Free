@@ -162,12 +162,17 @@ def refresh(path, project_id, *, progress=None, check=None, excluded=None, retry
                 document_skips=[f"{name} ({value[1]})" for name, value in sorted(skipped.items())])
 
 
+# 열려 있는 트랜잭션에서 프로젝트의 검색어, 조각과 파일 목록을 지운다.
+def wipe(db, project_id):
+    execute(db, """DELETE FROM chunk_search WHERE rowid IN (SELECT c.id FROM file_chunks c
+        JOIN project_files f ON f.id=c.file_id WHERE f.project_id=?)""", (project_id,))
+    execute(db, "DELETE FROM document_skips WHERE project_id=?", (project_id,))
+    execute(db, "DELETE FROM project_files WHERE project_id=?", (project_id,))
+
+
 # 대화와 프로젝트 등록은 유지하고 저장된 파일 내용만 지운다.
 def clear(path, project_id):
     project_root(path, project_id)
     with db_engine(path).begin() as db:
         write_lock(db)
-        execute(db, """DELETE FROM chunk_search WHERE rowid IN (SELECT c.id FROM file_chunks c
-            JOIN project_files f ON f.id=c.file_id WHERE f.project_id=?)""", (project_id,))
-        execute(db, "DELETE FROM document_skips WHERE project_id=?", (project_id,))
-        execute(db, "DELETE FROM project_files WHERE project_id=?", (project_id,))
+        wipe(db, project_id)

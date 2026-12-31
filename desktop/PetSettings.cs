@@ -22,7 +22,7 @@ sealed class PetSettings : Window {
     bool filling, busy;
 
     // 바뀐 설정은 저장 버튼 없이 캐릭터에 바로 전달한다.
-    public PetSettings(PetOptions current,Action<string> flip,Action<int> resize,Action<string> act,bool hasSkin) {
+    public PetSettings(PetOptions current,Action<string> flip,Action<int> resize,Action<string> act) {
         options=current;
         Title="AIPet 설정";
         Width=470;
@@ -44,7 +44,6 @@ sealed class PetSettings : Window {
         foreach(int size in PetOptions.Sizes) sizes.Items.Add(size+"%");
         sizes.SelectionChanged+=(s,e)=>{ if(!filling && sizes.SelectedIndex>=0) resize(PetOptions.Sizes[sizes.SelectedIndex]); };
         models.SelectionChanged+=async (s,e)=>{ if(!filling && models.SelectedItem!=null) await Choose((string)models.SelectedItem); };
-        ((Button)view.FindName("Swap")).IsEnabled=hasSkin;
         ((Button)view.FindName("Swap")).Click+=(s,e)=>act("캐릭터 바꾸기");
         ((Button)view.FindName("Moves")).Click+=(s,e)=>act("동작 보기");
         again.Click+=async (s,e)=>await Inspect();

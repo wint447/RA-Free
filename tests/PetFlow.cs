@@ -178,7 +178,7 @@ class PetFlow {
         await Wait(()=>Read<StackPanel>("setup")==null && Read<TextBlock>("status").Text=="준비 완료","choose");
         var assembly=typeof(PetRequest).Assembly;
         var options=Activator.CreateInstance(assembly.GetType("PetOptions"),Path.GetFullPath("data"));
-        var settings=(Window)Activator.CreateInstance(assembly.GetType("PetSettings"),options,(Action<string>)(x=>{}),(Action<int>)(x=>{}),(Action<string>)(x=>{}),false);
+        var settings=(Window)Activator.CreateInstance(assembly.GetType("PetSettings"),options,(Action<string>)(x=>{}),(Action<int>)(x=>{}),(Action<string>)(x=>{}));
         settings.ShowActivated=false;
         settings.Show();
         var models=(ComboBox)((FrameworkElement)settings.Content).FindName("Models");
@@ -268,7 +268,87 @@ class PetFlow {
         await Locate();
         await AddFolder(messages);
         await FirstRun(messages);
+        await Records();
     }
+    // 기억 관리 창에서 기억을 추가하고, 이전 대화를 이어 열고, 확인한 뒤에만 지우는지 검사한다.
+    static async Task Records() {
+        var type=typeof(PetRequest).Assembly.GetType("PetRecords");
+        Task opened=null;
+        Action changed=()=>bubble.GetType().GetMethod("Reload").Invoke(bubble,null);
+        Action<int,string> open=(id,room)=>opened=(Task)bubble.GetType().GetMethod("Continue").Invoke(bubble,new object[]{id,room});
+        var window=(Window)Activator.CreateInstance(type,changed,open);
+        window.ShowActivated=false;
+        window.Show();
+        var view=(Grid)window.Content;
+        Func<string,Button> button=name=>(Button)view.FindName(name);
+        Func<string,ListBox> list=name=>(ListBox)view.FindName(name);
+        var result=(TextBlock)view.FindName("Result");
+        var confirm=(Border)view.FindName("Confirm");
+        var tabs=(TabControl)view.FindName("Tabs");
+        await Wait(()=>list("Chats").Items.Count>0 && result.Text=="","records loaded");
+        Check(!button("DropChat").IsEnabled && !button("Open").IsEnabled,"nothing selected");
+        Capture(view,"records-chat.png");
+
+        tabs.SelectedIndex=1;
+        ((TextBox)view.FindName("Note")).Text="답변은 짧게";
+        Click(button("Add"));
+        await Wait(()=>list("Memories").Items.Count==1 && result.Text.StartsWith("기억했습니다"),"memory added");
+        Check(((TextBox)view.FindName("Note")).Text=="","note cleared");
+        list("Memories").SelectedIndex=0;
+        Click(button("DropMemory"));
+        Check(confirm.Visibility==Visibility.Visible,"memory confirm");
+        Capture(view,"records-memory.png");
+        Click(button("No"));
+        Check(confirm.Visibility==Visibility.Collapsed && list("Memories").Items.Count==1,"memory kept");
+        Click(button("DropMemory"));
+        Click(button("Yes"));
+        await Wait(()=>list("Memories").Items.Count==0 && result.Text=="지웠습니다.","memory erased");
+
+        tabs.SelectedIndex=0;
+        int count=list("Chats").Items.Count;
+        list("Chats").SelectedIndex=0;
+        dynamic chat=((ListBoxItem)list("Chats").SelectedItem).Tag;
+        string title=chat.title;
+        // 검사용 캐릭터 창은 표시되지 않으므로 말풍선을 먼저 띄운다.
+        bubble.Show();
+        int owner=chat.project_id;
+        Click(button("Open"));
+        await opened;
+        Check(bubble.IsVisible,"bubble shown");
+        await Wait(()=>!Read<bool>("loading"),"continued");
+        Check(Read<string>("room")==title && Read<int>("project")==owner && Read<StackPanel>("messages").Children.OfType<Border>().Any(),"chat continued ");
+        Click(button("DropChat"));
+        Click(button("Yes"));
+        await Wait(()=>list("Chats").Items.Count==count-1 && result.Text=="지웠습니다.","chat erased");
+        await Wait(()=>!Read<bool>("loading") && !Read<StackPanel>("messages").Children.OfType<Border>().Any(),"bubble cleared");
+
+        tabs.SelectedIndex=2;
+        var folder=list("Folders").Items.Cast<ListBoxItem>().Single(x=>((dynamic)x.Tag).name=="추가 폴더");
+        await (Task)bubble.GetType().GetMethod("Continue").Invoke(bubble,new object[]{(int)((dynamic)folder.Tag).id,title});
+        await Wait(()=>!Read<bool>("loading"),"folder selected");
+        list("Folders").SelectedItem=folder;
+        Click(button("DropProject"));
+        Capture(view,"records-project.png");
+        Click(button("Yes"));
+        await Wait(()=>result.Text=="목록에서 뺐습니다.","project removed");
+        await Wait(()=>!Read<bool>("loading") && Read<int>("project")==0 && Read<ComboBox>("projects").SelectedIndex==0,"general chat");
+        Check(File.Exists("추가 폴더/note.txt"),"files untouched");
+        window.Close();
+        Console.WriteLine("records add / continue / erase / remove project OK");
+    }
+
+    // 확인용으로 화면을 그림 파일에 저장한다. 경로를 지정한 경우에만 동작한다.
+    static void Capture(FrameworkElement view,string name) {
+        string folder=Environment.GetEnvironmentVariable("PET_CAPTURE");
+        if(folder==null) return;
+        view.UpdateLayout();
+        var image=new System.Windows.Media.Imaging.RenderTargetBitmap((int)view.ActualWidth,(int)view.ActualHeight,96,96,System.Windows.Media.PixelFormats.Pbgra32);
+        image.Render(view);
+        var encoder=new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+        using(var file=File.Create(Path.Combine(folder,name))) encoder.Save(file);
+    }
+
     [STAThread]
     static int Main() {
         var app=new Application {ShutdownMode=ShutdownMode.OnExplicitShutdown};

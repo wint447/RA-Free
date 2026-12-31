@@ -405,4 +405,12 @@ desktop/ProjectManager.cs와 Chat.cs를 desktop/build.ps1로 함께 빌드한다
 - runtime/python312._pth가 찾을 위치를 고정한다. 이 때문에 배포판 Python은 작업 폴더의 모듈을 읽지 못하며, commands.plan은 .venv가 없는 프로젝트의 테스트를 거절한다.
 - 개발용 .venv의 기반 Python을 시스템 Python으로 바꾸지 않는다. Codex 샌드박스 계정이 읽지 못한다.
 
+## 42. 20-8-3 기억 관리 (DB 변경 없음)
+
+- 브리지 records 단건 요청이 ra_free/records.py를 호출한다. op가 없으면 조회, add는 기억 추가, erase는 kind(memory, chat, project)와 id로 한 항목을 지운다. 모든 삭제는 한 트랜잭션이며 SQLite에서는 secure_delete로 빈 공간까지 덮어쓴다.
+- sessions, projects, messages를 참조하는 테이블을 추가하면 erase_room과 erase_project에도 반영한다. tests/test_records.py가 누락을 알린다.
+- 외부 AI의 generation_runs는 비용과 예산 집계에 쓰므로 지우지 않고 제목, 부분 답변, 메시지 연결만 지운다. 대화를 지울 때는 preview_edit의 tool_calls도 남겨 파일을 되돌릴 수 있게 한다.
+- 개발 환경에서 RA-Free 프로젝트는 시작할 때 다시 등록되므로 제거를 거절한다.
+- desktop/PetRecords.cs가 화면이다. 지운 뒤 Bubble.Reload, 이전 대화 열기는 Bubble.Continue를 쓴다. 대화방 이름은 AIPet으로 시작하지 않아도 된다.
+
 HWP 형식 참고 자료 — 이 소프트웨어는 (주)한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.

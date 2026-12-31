@@ -17,7 +17,7 @@ from ra_free.database import DB, repository
 from ra_free.core.cancellation import Cancellation, Cancelled
 from ra_free.engine import STREAMING, chat, stream_chat
 from ra_free.ollama_config import options, preload
-from ra_free import external, health, model_limits, model_setup, pricing, model_registry as registry
+from ra_free import external, health, records, model_limits, model_setup, pricing, model_registry as registry
 from ra_free.providers import local_model
 from ra_free.rag import index as rag, management
 from ra_free.tools.builtin import TOOLS
@@ -130,7 +130,20 @@ def external_model(provider):
 
 
 # 로컬 대화방을 조회하거나 질문을 엔진으로 전달한다.
+# 기억을 추가하거나 고른 항목을 지운 뒤 최신 목록을 돌려준다.
+def handle_records(req, db):
+    if req.get("op") == "add":
+        records.remember(db, req.get("content"), project_of(req))
+    elif req.get("op") == "erase":
+        records.erase(db, req.get("kind"), req.get("id"))
+    elif req.get("op") is not None:
+        raise ValueError("기억 관리 요청을 확인하세요.")
+    return records.overview(db)
+
+
 def handle(req, db=DB):
+    if req["action"] == "records":
+        return handle_records(req, db)
     if req["action"] in ("projects", "index"):
         return handle_project(req, db)
     if req["action"] == "models":
@@ -198,7 +211,7 @@ def dispatch():
         try:
             load_env()
             req = json.loads(sys.stdin.buffer.read())
-            name = "desktop." + (req["action"] if req["action"] in ("send", "health", "projects", "index", "models", "limits", "cost", "budget", "tools", "check_preview", "review_edit", "apply_edit", "review_restore", "apply_restore", "recent_edits", "estimate") else "load")
+            name = "desktop." + (req["action"] if req["action"] in ("send", "health", "projects", "index", "models", "limits", "cost", "budget", "tools", "check_preview", "review_edit", "apply_edit", "review_restore", "apply_restore", "recent_edits", "estimate", "records") else "load")
             event(name + ".start")
             result = handle(req)
             event(name + ".done")

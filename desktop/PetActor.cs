@@ -19,6 +19,7 @@ sealed class PetActor {
     readonly DispatcherTimer idle=new DispatcherTimer { Interval=TimeSpan.FromSeconds(6) };
     readonly DispatcherTimer back=new DispatcherTimer();
     readonly Random random=new Random();
+    readonly string source;
     Image skin;
     DateTime touched=DateTime.Now;
     string mood="idle";
@@ -38,7 +39,8 @@ sealed class PetActor {
         all.Children.Add(tilt);
         all.Children.Add(lift);
         body.RenderTransform=all;
-        LoadSkin(Path.Combine(data,@"skins\AIPet.png"));
+        source=Path.Combine(data,@"skins\AIPet.png");
+        LoadSkin();
         bool useBasic=false;
         try { useBasic=File.Exists(choice) && File.ReadAllText(choice).Trim()=="basic"; }
         catch(IOException) {} catch(UnauthorizedAccessException) {}
@@ -85,11 +87,11 @@ sealed class PetActor {
     public void Stop() { idle.Stop(); back.Stop(); }
 
     // 개인 스킨은 로컬에서만 읽고 파일 잠금 없이 원본 비율과 투명도를 유지한다.
-    void LoadSkin(string path) {
-        if(!File.Exists(path)) return;
+    void LoadSkin() {
+        if(!File.Exists(source)) return;
         var bitmap=new BitmapImage();
         try {
-            using(var input=File.OpenRead(path)) {
+            using(var input=File.OpenRead(source)) {
                 bitmap.BeginInit();
                 bitmap.CacheOption=BitmapCacheOption.OnLoad;
                 bitmap.StreamSource=input;
@@ -110,14 +112,16 @@ sealed class PetActor {
         if(skin!=null) skin.Visibility=useBasic ? Visibility.Hidden : Visibility.Visible;
     }
 
-    // 캐릭터를 서로 바꾸고 다음 실행에도 쓰도록 저장한다.
-    public void Switch() {
-        if(skin==null) return;
+    // 캐릭터를 서로 바꾸고 다음 실행에도 쓰도록 저장한다. 실행 중에 넣은 이미지도 읽고, 없으면 false를 반환한다.
+    public bool Switch() {
+        if(skin==null) LoadSkin();
+        if(skin==null) return false;
         bool useBasic=basic.Visibility!=Visibility.Visible;
         Show(useBasic);
         try { File.WriteAllText(choice,useBasic ? "basic" : "skin"); }
         catch(IOException) {} catch(UnauthorizedAccessException) {}
         Play("wave");
+        return true;
     }
 
     // 사용자가 만졌음을 기록하고 앉아 있으면 일어난다.

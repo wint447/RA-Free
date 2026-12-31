@@ -71,6 +71,11 @@ def move(engine, task, target, *, meta=None, elapsed=0, operation_id=None, **evi
         return db.get(Task,task.id)
 
 
+def live(task):
+    """작업을 시작한 프로세스가 아직 살아 있고 끝나지 않았는지 확인한다."""
+    return task.state not in FINAL | {"INTERRUPTED","BLOCKED"} and alive(task.plan_json.get("owner",0))
+
+
 def recover(engine, task):
     """소유 프로세스가 사라졌을 때만 중단 처리한다. 명령이나 파일 쓰기를 다시 실행하지 않는다."""
     if task.state in FINAL | {"INTERRUPTED","BLOCKED"}:

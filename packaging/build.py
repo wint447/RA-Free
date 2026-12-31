@@ -24,7 +24,7 @@ ALLOWED = {".py", ".sql", ".ini", ".mako"}
 # 화면 소스보다 오래된 EXE를 담지 않는다.
 def check_exe(root=ROOT):
     exe = root / "AIPet.exe"
-    sources = [file for pattern in ("AIPet.cs", "Bubble.*", "Pet*", "Reader.xaml", "Review.xaml", "Settings.xaml")
+    sources = [file for pattern in ("AIPet.cs", "Bubble.*", "Pet*", "Reader.xaml", "Review.xaml", "Settings.xaml", "Records.xaml")
                for file in (root / "desktop").glob(pattern)]
     if not exe.is_file() or any(file.stat().st_mtime > exe.stat().st_mtime for file in sources):
         raise SystemExit("AIPet.exe가 없거나 화면 소스보다 오래됐습니다. desktop\\build-aipet.ps1을 먼저 실행하세요.")

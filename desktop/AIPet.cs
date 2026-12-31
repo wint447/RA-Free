@@ -23,11 +23,12 @@ sealed class AIPet : Window {
     readonly PetOptions options=new PetOptions(PetPaths.Data);
     readonly PetWalker walker;
     readonly DispatcherTimer watch=new DispatcherTimer { Interval=TimeSpan.FromSeconds(1.5) };
-    static readonly string[] Labels={"말풍선 열기/접기","말풍선 초기화","캐릭터 바꾸기","산책","자리 고정","위치 초기화","숨기기","설정","종료"};
+    static readonly string[] Labels={"말풍선 열기/접기","말풍선 초기화","캐릭터 바꾸기","산책","자리 고정","위치 초기화","숨기기","기억 관리","설정","종료"};
     Point anchor;
     bool pressed, dragging, hidden, covered;
     Forms.NotifyIcon tray;
     PetSettings settings;
+    PetRecords records;
 
     [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint thread);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
@@ -66,6 +67,7 @@ sealed class AIPet : Window {
             walker.Halt();
             actor.React(mood);
             if(settings!=null) settings.IsEnabled=!bubble.Working;
+            if(records!=null) records.IsEnabled=!bubble.Working;
             ShowPending();
         };
         bubble.IsVisibleChanged+=(s,e)=>{if(bubble.IsVisible) {badge.Visibility=Visibility.Hidden;walker.Halt();} else ShowPending();};
@@ -133,12 +135,31 @@ sealed class AIPet : Window {
     void OpenSettings() {
         if(bubble.Working) return;
         if(settings==null) {
-            settings=new PetSettings(options,Apply,Resize,ActionFor,actor.HasSkin);
+            settings=new PetSettings(options,Apply,Resize,ActionFor);
             settings.Closed+=(s,e)=>settings=null;
             settings.Show();
         }
         if(settings.WindowState==WindowState.Minimized) settings.WindowState=WindowState.Normal;
         settings.Activate();
+    }
+
+    // 기억 관리 창도 하나만 연다. 답변 중에는 지우는 내용과 겹치지 않게 열지 않는다.
+    void OpenRecords() {
+        if(bubble.Working) return;
+        if(records==null) {
+            records=new PetRecords(bubble.Reload,ContinueChat);
+            records.Closed+=(s,e)=>records=null;
+            records.Show();
+        }
+        if(records.WindowState==WindowState.Minimized) records.WindowState=WindowState.Normal;
+        records.Activate();
+    }
+
+    // 고른 이전 대화를 말풍선에서 이어서 연다.
+    async void ContinueChat(int project,string room) {
+        hidden=covered=false;
+        Present();
+        await bubble.Continue(project,room);
     }
 
     // 접혀 있는 동안에는 캐릭터에 승인 요청을 표시한다.
@@ -266,12 +287,21 @@ sealed class AIPet : Window {
         else if(label=="숨기기") { hidden=!hidden; covered=false; Present(); }
         else if(label=="위치 초기화") { Home(); Settle(); }
         else if(label=="설정") OpenSettings();
+        else if(label=="기억 관리") OpenRecords();
         else if(label=="말풍선 초기화") bubble.Reset();
-        else if(label=="캐릭터 바꾸기") {
-            if(actor.HasSkin) actor.Switch();
-            else MessageBox.Show(this,PetPaths.File("skins\\AIPet.png")+"에 개인 이미지를 넣고 다시 실행하면 바꿀 수 있습니다.","캐릭터 바꾸기");
-        } else if(label=="동작 보기") actor.Preview();
+        else if(label=="캐릭터 바꾸기") { if(!actor.Switch()) OpenSkins(); }
+        else if(label=="동작 보기") actor.Preview();
         else Talk();
+    }
+
+    // 개인 이미지가 없으면 넣을 폴더를 만들어 열고 방법을 알린다.
+    void OpenSkins() {
+        string folder=PetPaths.File("skins");
+        try {
+            Directory.CreateDirectory(folder);
+            using(System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe","\""+folder+"\"") { UseShellExecute=true })) {}
+        } catch(Exception) { /* 폴더를 열지 못해도 아래에서 위치를 안내한다. */ }
+        MessageBox.Show(this,"배경이 투명한 PNG 이미지를 AIPet.png 이름으로 아래 폴더에 넣은 뒤 캐릭터 바꾸기를 다시 누르세요.\n\n"+folder,"캐릭터 바꾸기");
     }
 
     // 숨겨져 있으면 캐릭터부터 다시 표시하고 말풍선을 연다.
@@ -318,7 +348,7 @@ sealed class AIPet : Window {
             bool custom=File.Exists(PetPaths.File(@"skins\AIPet.png"));
             var review=new PetReview(new PetPacket { target="sample.txt",diff="+hello",encoding="UTF-8" },false);
             var reader=new PetReader("check",null,0,"check",0);
-            return reader.Content!=null && !review.Accepted && body!=null && window.bubble.Ready && new PetSettings(window.options,x=>{},x=>{},x=>{},false).Content!=null && body.RenderTransform is TransformGroup && File.Exists(PetPaths.Python)
+            return reader.Content!=null && !review.Accepted && body!=null && window.bubble.Ready && new PetRecords(()=>{},(x,y)=>{}).Content!=null && new PetSettings(window.options,x=>{},x=>{},x=>{}).Content!=null && body.RenderTransform is TransformGroup && File.Exists(PetPaths.Python)
                 && (!custom || window.actor.HasSkin) ? 0 : 1;
         }
         bool first;

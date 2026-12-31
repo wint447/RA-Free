@@ -324,7 +324,7 @@ sealed partial class Bubble : Window {
         CloseReaders();
         messages.Children.Clear();
         input.Clear();
-        Note(PetPaths.Packaged ? "말풍선을 초기화했습니다. 이전 대화는 지우지 않았습니다." : "말풍선을 초기화했습니다. 이전 대화는 RA-Free에서 볼 수 있습니다.",false);
+        Note("말풍선을 초기화했습니다. 이전 대화는 우클릭 메뉴의 기억 관리에서 다시 열 수 있습니다.",false);
         Welcome();
         KeepSetup();
         status.Text="초기화됨";
@@ -333,10 +333,30 @@ sealed partial class Bubble : Window {
         input.Focus();
     }
 
+    // 저장된 대화나 프로젝트를 지운 뒤 목록과 화면을 다시 읽는다. 아직 연 적이 없으면 처음 열 때 읽는다.
+    public async void Reload() {
+        while((loading || resetting) && !closing) await Task.Delay(50);
+        if(!closing && loaded && !busy) await Prepare();
+    }
+
+    // 이전 대화를 골라 이어서 연다. 답변 중이면 바꾸지 않는다.
+    public async Task Continue(int owner,string name) {
+        while((loading || resetting) && !closing) await Task.Delay(50);
+        if(closing || busy) return;
+        project=owner;
+        room=name;
+        hinted=false;
+        SaveText(Chosen,project.ToString());
+        SaveText(Current,room);
+        loaded=false;
+        if(IsVisible) await Prepare();
+        else Toggle();
+    }
+
     // 마지막에 쓰던 대화방을 읽고 값이 없거나 잘못되면 기본 대화방을 쓴다.
     static string ReadRoom() {
         string name=ReadText(Current);
-        return name.StartsWith(First,StringComparison.Ordinal) && name.Length<=128 && name.IndexOf('\n')<0 ? name : First;
+        return name.Length>0 && name.Length<=128 && name.IndexOf('\n')<0 ? name : First;
     }
 
     // 화면 설정 파일을 읽고 없거나 읽을 수 없으면 빈 글자를 반환한다.
