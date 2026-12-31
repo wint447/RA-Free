@@ -28,6 +28,7 @@
           <Button Name="Swap" Content="캐릭터 바꾸기"/>
           <Button Name="Moves" Content="동작 보기"/>
         </StackPanel>
+        <Button Name="ResetLook" Content="화면 설정 초기화" HorizontalAlignment="Left" Margin="0,8,0,0" ToolTip="크기, 위치, 캐릭터와 위 항목을 처음 상태로 되돌립니다. 대화와 모델은 그대로입니다."/>
       </StackPanel>
     </Border>
     <Border Style="{StaticResource Card}">
@@ -48,6 +49,27 @@
           <ComboBox Name="VectorProjects" Height="28" VerticalContentAlignment="Center" ToolTip="갱신할 프로젝트를 선택하세요."/>
         </DockPanel>
         <TextBlock Name="VectorStatus" FontSize="12" Foreground="#475569" TextWrapping="Wrap" Text="프로젝트 확인 중…"/>
+      </StackPanel>
+    </Border>
+    <Border Name="BackupCard" Style="{StaticResource Card}" Visibility="Collapsed">
+      <StackPanel>
+        <TextBlock Style="{StaticResource Title}" Text="대화 백업과 복원"/>
+        <TextBlock Text="대화, 기억, 프로젝트 목록과 모델 선택을 저장하거나 이전 시점으로 되돌립니다. 업데이트 전에는 자동으로 백업합니다." TextWrapping="Wrap" Foreground="#4B5563" FontSize="12"/>
+        <ComboBox Name="Backups" Height="28" Margin="0,8,0,8" VerticalContentAlignment="Center"/>
+        <WrapPanel>
+          <Button Name="SaveBackup" Content="지금 백업"/>
+          <Button Name="Restore" Content="이 시점으로 복원" IsEnabled="False"/>
+        </WrapPanel>
+        <Border Name="RestoreAsk" Visibility="Collapsed" Background="#FFF7E6" BorderBrush="#E5C07B" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,8,0,0">
+          <StackPanel>
+            <TextBlock Name="RestoreText" TextWrapping="Wrap" FontSize="12"/>
+            <WrapPanel Margin="0,8,0,0">
+              <Button Name="RestoreYes" Content="복원"/>
+              <Button Name="RestoreNo" Content="취소"/>
+            </WrapPanel>
+          </StackPanel>
+        </Border>
+        <TextBlock Name="BackupStatus" FontSize="12" Foreground="#475569" TextWrapping="Wrap" Margin="0,6,0,0"/>
       </StackPanel>
     </Border>
     <Border Style="{StaticResource Card}">
@@ -72,6 +94,7 @@
       <StackPanel>
         <TextBlock Style="{StaticResource Title}" Text="연결 진단"/>
         <StackPanel Name="Checks"/>
+        <Button Name="TryModel" Content="모델 실행 확인" HorizontalAlignment="Left" IsEnabled="False" ToolTip="선택한 모델을 실제로 메모리에 올려 봅니다."/>
         <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
           <Button Name="Again" Content="다시 검사"/>
           <Button Name="Report" Content="보고서"/>

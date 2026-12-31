@@ -205,10 +205,41 @@ class PetFlow {
         await Wait(()=>vectorStatus.Text.Contains("갱신 완료"),"settings vectors");
         Check(Read<int>("project")==before,"chat unchanged");
         Console.WriteLine("settings vectors OK");
+        await Backups(settings,content);
         settings.Close();
         await (Task)warm.Invoke(bubble,null);
         Check(Read<StackPanel>("setup")==null && Read<TextBlock>("status").Text=="준비 완료","choice kept");
         Console.WriteLine("first run choose / change in settings OK");
+    }
+
+    // 백업하고 모델을 바꾼 뒤 복원하면 그 시점의 선택으로 돌아가는지 버튼으로 확인한다.
+    static async Task Backups(Window settings,FrameworkElement content) {
+        bool reloaded=false;
+        settings.GetType().GetField("Restored").SetValue(settings,(Action)(()=>reloaded=true));
+        var status=(TextBlock)content.FindName("BackupStatus");
+        var list=(ComboBox)content.FindName("Backups");
+        var models=(ComboBox)content.FindName("Models");
+        var ask=(Border)content.FindName("RestoreAsk");
+        Check(((Border)content.FindName("BackupCard")).Visibility==Visibility.Visible && status.Text.Contains("아직 백업"),"no backups");
+        Click((Button)content.FindName("SaveBackup"));
+        await Wait(()=>status.Text.Contains("백업했습니다"),"backup saved");
+        Check(list.Items.Count==1 && list.SelectedItem.ToString().Contains("직접 만든 백업"),"backup listed");
+        await Wait(()=>models.IsEnabled,"before change");
+        models.SelectedItem="b:1";
+        await Wait(()=>!models.IsEnabled,"changing");
+        await Wait(()=>models.IsEnabled && (string)models.SelectedItem=="b:1","changed");
+        Click((Button)content.FindName("Restore"));
+        Check(ask.Visibility==Visibility.Visible,"restore asks");
+        Click((Button)content.FindName("RestoreNo"));
+        Check(ask.Visibility==Visibility.Collapsed && !reloaded,"restore cancelled");
+        Click((Button)content.FindName("Restore"));
+        Click((Button)content.FindName("RestoreYes"));
+        await Wait(()=>reloaded && models.IsEnabled && (string)models.SelectedItem=="a:1","restored");
+        Check(status.Text.Contains("복원했습니다") && list.Items.Count==2,"restore kept current");
+        var checks=(StackPanel)content.FindName("Checks");
+        Click((Button)content.FindName("TryModel"));
+        await Wait(()=>checks.Children.OfType<DockPanel>().Any(x=>((TextBlock)x.Children[1]).Text=="모델 실행" && ((TextBlock)x.Children[0]).Text=="정상"),"model run");
+        Console.WriteLine("backup / cancel / restore / model check OK");
     }
 
     static async Task Flow() {

@@ -51,6 +51,7 @@ sealed partial class PetSettings : Window {
         models.SelectionChanged+=async (s,e)=>{ if(!filling && models.SelectedItem!=null) await Choose((string)models.SelectedItem); };
         ((Button)view.FindName("Swap")).Click+=(s,e)=>act("캐릭터 바꾸기");
         ((Button)view.FindName("Moves")).Click+=(s,e)=>act("동작 보기");
+        ((Button)view.FindName("ResetLook")).Click+=(s,e)=>{ act("화면 설정 초기화"); Sync(); };
         report=(Button)view.FindName("Report");
         report.IsEnabled=false;
         report.Click+=(s,e)=>Export();
@@ -58,6 +59,7 @@ sealed partial class PetSettings : Window {
         ((Button)view.FindName("Logs")).Click+=(s,e)=>OpenLogs();
         BindVectors();
         BindUpdates();
+        BindBackups();
         setup=new PetSetup(Inspect);
         Closing+=(s,e)=>{ if(Managing) e.Cancel=true; };
         ((StackPanel)view.FindName("Setup")).Children.Add(setup);
@@ -85,7 +87,7 @@ sealed partial class PetSettings : Window {
     async Task Inspect() {
         if(busy || Managing) return;
         busy=true;
-        report.IsEnabled=again.IsEnabled=models.IsEnabled=false;
+        report.IsEnabled=again.IsEnabled=models.IsEnabled=tryModel.IsEnabled=false;
         result.Text="검사하는 중…";
         try {
             var reply=await Task.Run(()=>PetEngine.Call(new { action="health" }));
@@ -104,6 +106,7 @@ sealed partial class PetSettings : Window {
             filling=false;
             setup.Display(reply.setup);
             Storage(reply.setup);
+            ShowBackups(reply.backups);
             await RefreshVectors(reply.setup);
             int bad=(reply.checks ?? new PetCheck[0]).Count(x=>x.state=="fail");
             result.Text=(bad==0 ? "정상" : "문제 "+bad+"건")+"  ·  "+DateTime.Now.ToString("HH:mm:ss");
@@ -112,13 +115,14 @@ sealed partial class PetSettings : Window {
             vectorStatus.Text="연결을 확인한 뒤 다시 검사하세요.";
             checks.Children.Clear();
             Add("Python 엔진","fail",Bubble.Reason(ex));
-            summary=Title+" ("+(PetPaths.Installed ? "installed" : PetPaths.Packaged ? "portable" : "dev")+")\r\nPython 엔진 · fail · BRIDGE_ERROR";
+            ShowBackups(null);
+            summary=Title+" ("+(PetPaths.Installed ? "installed" : PetPaths.Packaged ? "portable" : "dev")+")\r\nPython 엔진 · fail · "+PetEngine.Fault(ex)[0];
             report.IsEnabled=true;
             result.Text="검사 실패";
         }
         busy=false;
         again.IsEnabled=true;
-        models.IsEnabled=models.Items.Count>0;
+        tryModel.IsEnabled=models.IsEnabled=models.Items.Count>0;
     }
 
     // 고른 모델을 저장하고 실제로 반영됐는지 다시 검사한다.

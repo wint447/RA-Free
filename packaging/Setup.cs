@@ -517,7 +517,7 @@ sealed class Installer {
         if(!Directory.Exists(Places.Data)) return new string[0];
         return Directory.EnumerateFileSystemEntries(Places.Data).Where(x=>{
             string name=Path.GetFileName(x).ToLowerInvariant();
-            return name.StartsWith("ra_free.db") || name.StartsWith("aipet-") || name==".env" || name=="skins" || name=="logs" || name=="backups" || name=="models" || name=="ollama" || name=="updates" || name=="update-checked.txt";
+            return name.StartsWith("ra_free.db") || name.StartsWith("aipet-") || name.StartsWith("restore-") || name.StartsWith("trial-") || name==".env" || name=="skins" || name=="logs" || name=="backups" || name=="models" || name=="ollama" || name=="updates" || name=="update-checked.txt";
         }).ToArray();
     }
 

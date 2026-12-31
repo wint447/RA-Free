@@ -10,7 +10,17 @@ public class PetSource { public string path; public int start, end; }
 public class PetTurn { public long id; public string prompt, answer; public PetSource[] sources; }
 // 연결 진단 한 건의 상태와 안내
 public class PetCheck { public string name, state, detail, code; }
-public class PetReply { public PetSetupInfo setup; public string error, model, content; public string[] names; public PetCheck[] checks; public PetTurn[] rows; public PetProject[] projects; public PetMemory[] memories; public PetChat[] chats; }
+public class PetReply { public PetSetupInfo setup; public string error, model, content; public string[] names; public PetCheck[] checks; public PetTurn[] rows; public PetProject[] projects; public PetMemory[] memories; public PetChat[] chats; public PetBackup[] backups; }
+// 되돌릴 수 있는 대화 백업 한 건. state는 ok, newer, broken이다.
+public class PetBackup {
+    public string id, time, kind, state;
+    public int chats, turns, memories;
+
+    // 목록에서 시점과 내용을 구분할 수 있게 표시한다.
+    public override string ToString() {
+        return time+" · "+kind+" · "+(state=="broken" ? "읽을 수 없음" : state=="newer" ? "새 버전용" : "대화 "+chats+"개, 질문 "+turns+"개, 기억 "+memories+"개");
+    }
+}
 // 저장된 기억 한 건과 적용 범위
 public class PetMemory { public long id; public string content, owner; }
 // 저장된 대화 한 건. 프로젝트가 없으면 project_id가 0이다.
@@ -47,6 +57,16 @@ sealed class PetEngine {
         };
         PetOllama.Apply(start);
         return start;
+    }
+
+    // 엔진이 답하기 전에 실패한 이유를 코드와 해결 방법으로 구분한다. 원문 예외와 경로는 넣지 않는다.
+    public static string[] Fault(Exception ex) {
+        string repair=PetPaths.Packaged ? "설치 파일을 같은 위치에 다시 실행하세요. 대화는 유지됩니다." : "프로젝트 폴더의 .venv와 desktop_bridge.py를 확인하세요.";
+        if(PetPaths.Packaged && !PetPaths.Installed) repair="새 ZIP으로 교체하세요. data 폴더는 보존하세요.";
+        if(!File.Exists(PetPaths.Python)) return new[]{"PYTHON_MISSING","Python 실행 파일이 없습니다. "+repair};
+        if(!File.Exists(Path.Combine(PetPaths.Engine,"desktop_bridge.py"))) return new[]{"BRIDGE_MISSING","AI 처리 파일이 없습니다. "+repair};
+        if(ex is System.ComponentModel.Win32Exception) return new[]{"PYTHON_BLOCKED","Windows나 보안 프로그램이 Python 실행을 막았습니다. 차단 기록을 확인하세요."};
+        return new[]{"BRIDGE_ERROR","Python이 응답하지 않고 끝났습니다. AIPet을 다시 시작하고, 계속되면 "+repair};
     }
 
     // 요청을 UTF-8 JSON 한 줄로 전송한다.

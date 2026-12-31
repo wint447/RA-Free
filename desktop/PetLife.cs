@@ -71,6 +71,13 @@ sealed class PetOptions {
     // 캐릭터 크기(%)
     public int Size { get; private set; }
 
+    // 모든 항목을 기본값으로 되돌리고 저장한다.
+    public void Reset() {
+        foreach(string name in values.Keys.ToArray()) values[name]=name=="top" || name=="fullscreen";
+        Size=100;
+        Save();
+    }
+
     // 고른 크기를 저장한다.
     public void Resize(int size) { Size=size; Save(); }
 

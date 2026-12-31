@@ -139,6 +139,7 @@ sealed class AIPet : Window {
             settings=new PetSettings(options,Apply,Resize,ActionFor);
             settings.CurrentProject=()=>bubble.SelectedProject;
             settings.AllowStorage=()=>!bubble.Occupied && (records==null || !records.Occupied);
+            settings.Restored=()=>{ if(records!=null) records.Close(); bubble.Restored(); };
             settings.Closed+=(s,e)=>settings=null;
             settings.Show();
         }
@@ -283,6 +284,18 @@ sealed class AIPet : Window {
     // 모니터 연결이나 해상도가 바뀌면 저장값을 유지한 채 보이는 위치로 다시 놓는다.
     void ScreensChanged(object sender,EventArgs e) { Dispatcher.BeginInvoke(new Action(Restore)); }
 
+    // 캐릭터의 모습, 크기, 위치와 표시 설정만 처음 상태로 돌린다. 대화와 모델은 바꾸지 않는다.
+    void ResetLook() {
+        walker.Stop();
+        options.Reset();
+        Resize(options.Size);
+        Topmost=bubble.Topmost=options["top"];
+        Home();
+        Settle();
+        actor.Default();
+        CheckScreen();
+    }
+
     // 우클릭과 트레이 메뉴의 공통 동작을 실행한다.
     void ActionFor(string label) {
         if(label=="종료") Close();
@@ -293,6 +306,7 @@ sealed class AIPet : Window {
         else if(label=="기억 관리") OpenRecords();
         else if(label=="말풍선 초기화") bubble.Reset();
         else if(label=="캐릭터 바꾸기") { if(!actor.Switch()) OpenSkins(); }
+        else if(label=="화면 설정 초기화") ResetLook();
         else if(label=="동작 보기") actor.Preview();
         else Talk();
     }

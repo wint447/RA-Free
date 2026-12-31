@@ -24,6 +24,17 @@ DIGEST = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
 ENGINE = "https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-windows-amd64.zip"
 APP = ("ra_free", "migrations", "desktop_bridge.py", "main.py", "alembic.ini")
 ALLOWED = {".py", ".sql", ".ini", ".mako"}
+# 배포 조건을 확인한 사용권. 새 사용권은 조건을 읽은 뒤 추가한다.
+LICENSES = {"MIT", "BSD-3-Clause", "MPL-2.0", "PSF-2.0"}
+ENGINE_NOTICES = "ollama/lib/ollama/"
+MINGW = "licenses/MinGW-w64-runtime.txt"
+LLAMA = (ENGINE_NOTICES + "LLAMA_CPP_LICENSE", ENGINE_NOTICES + "LLAMA_CPP_VENDORS_LICENSE", ENGINE_NOTICES + "CPP_HTTPLIB_LICENSE", MINGW)
+BINARIES = ((r"ollama\.exe", ("ollama/LICENSE.txt", ENGINE_NOTICES + "GO_LICENSE", MINGW)),
+            (r"lib/ollama/(ggml[\w-]*|libllama[\w-]*|libmtmd|llama-server|vulkan/ggml-vulkan)\.(dll|exe)", LLAMA),
+            (r"lib/ollama/libc\+\+\.dll", ("licenses/LLVM-libcxx.txt", MINGW)),
+            (r"lib/ollama/libunwind\.dll", ("licenses/LLVM-libunwind.txt", MINGW)),
+            (r"lib/ollama/libomp\.dll", ("licenses/LLVM-openmp.txt", MINGW)),
+            (r"lib/ollama/vulkan/(msvcp140|vcruntime140|vcruntime140_1)\.dll", ("COMPONENTS.txt",)))
 
 
 # 화면 소스보다 오래된 EXE를 담지 않는다.
@@ -185,10 +196,31 @@ def archive(folder, file, name, level=9):
                 out.write(item, Path(name) / item.relative_to(folder))
 
 
+# 이 PC의 사용자 폴더, 프로젝트 경로와 .env의 비밀값을 모은다. 값은 화면에 표시하지 않는다.
+def private_marks(root=ROOT):
+    marks = {"사용자 폴더": str(Path.home()), "프로젝트 경로": str(ROOT)}
+    if (root / ".env").is_file():
+        for line in (root / ".env").read_text("utf8", errors="replace").splitlines():
+            name, _, value = line.partition("=")
+            value = value.strip().strip("'\"")
+            if len(value) >= 8 and re.search("KEY|PASS|TOKEN|SECRET", name.upper()) and not name.lstrip().startswith("#"):
+                marks[name.strip()] = value
+    return [(name, text.encode(code)) for name, value in marks.items()
+            for text in {value, value.replace("\\", "/"), value.replace("\\", "\\\\")} for code in ("utf8", "utf-16-le")]
+
+
+# 파일 안에 개인 경로나 비밀값이 있으면 종류만 알리고 중단한다.
+def check_private(data, name, marks):
+    for kind, mark in marks:
+        if mark in data:
+            raise SystemExit(f"{kind}이(가) 배포 파일에 있습니다: {name}")
+
+
 # 배포 ZIP을 다시 열어 파일명, 민감한 설정, 원본과의 일치 여부를 검사한다.
 def audit(package, folder):
     expected = {"AIPet/" + p.relative_to(folder).as_posix(): p for p in folder.rglob("*") if p.is_file()}
     secrets = re.compile(rb"""(?im)^\s*['"]?(?:[a-z0-9_]*api_key|db_password|postgres_password|access_token)['"]?\s*[:=]\s*['"]?[a-z0-9_./+=!-]{8,}['"]?\s*$""")
+    marks = private_marks()
     with zipfile.ZipFile(package) as bundle:
         names = bundle.namelist()
         if len(names) != len(set(n.casefold() for n in names)) or set(names) != set(expected):
@@ -202,6 +234,7 @@ def audit(package, folder):
                     or path.parts[1] == "data"):
                 raise SystemExit(f"개인 파일이 배포 대상에 있습니다: {name}")
             data = bundle.read(name)
+            check_private(data, name, marks)
             if re.search(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----", data) and path.suffix == ".pem":
                 raise SystemExit(f"개인 키가 포함된 파일입니다: {name}")
             if data != expected[name].read_bytes():
@@ -210,17 +243,47 @@ def audit(package, folder):
                 raise SystemExit(f"인증 정보로 보이는 설정이 있습니다: {name}")
 
 
-# 구성품 버전, 공식 원본과 고지문 경로를 함께 남긴다.
+# 엔진 파일마다 해당하는 고지문을 찾는다. 새 파일이 늘면 사용권을 확인하기 전까지 빌드를 멈춘다.
+def notice(name):
+    for pattern, files in BINARIES:
+        if re.fullmatch(pattern, name):
+            return files
+    raise SystemExit(f"사용권을 확인하지 않은 엔진 파일입니다: {name}")
+
+
+# 패키지에 적힌 사용권을 읽고 고지문이 함께 있는지 확인한다.
+def package_license(info):
+    meta = (info / "METADATA").read_text("utf8").partition("\n\n")[0]
+    found = re.search(r"(?m)^License-Expression: (.+)$", meta) or re.search(r"(?m)^License: (.+)$", meta)
+    name = found[1].strip() if found else "표시 없음"
+    if name not in LICENSES or not any(re.search("licen|copying|notice", f.name, re.I) for f in info.rglob("*") if f.is_file()):
+        raise SystemExit(f"사용권을 확인하지 않은 패키지입니다: {info.name} ({name})")
+    return name
+
+
+# 구성품 버전, 공식 원본, 사용권과 고지문 경로를 함께 남긴다.
 def inventory(folder, version):
-    required = ["runtime/LICENSE.txt", "ollama/LICENSE.txt", "ollama/lib/ollama/LLAMA_CPP_LICENSE",
-                "ollama/lib/ollama/LLAMA_CPP_VENDORS_LICENSE"]
-    for name in required:
+    shutil.copytree(HERE / "licenses", folder / "licenses", ignore=shutil.ignore_patterns("Ollama.txt"))
+    rows = [line.split("  ", 1) for line in (HERE / "ollama.files").read_text("ascii").splitlines()]
+    engine = [(digest, name, notice(name)) for digest, name in rows if name.endswith((".dll", ".exe"))]
+    python = ["runtime/LICENSE.txt", "licenses/Python-third-party.txt", "licenses/HACL.txt"]
+    for name in {*python, *(file for *_, files in engine for file in files)} - {"COMPONENTS.txt"}:
         if not (folder / name).is_file():
             raise SystemExit(f"필수 고지문 누락: {name}")
-    lines = [f"AIPet {version}", f"Python {PYTHON}", f"Ollama {ENGINE}", *required,
-             "", "Python packages (PyPI) / licenses in lib/*.dist-info"]
-    lines += [line for line in (HERE / "requirements.txt").read_text("utf8").splitlines() if "==" in line]
-    lines += ["", "Ollama files / SHA-256", (HERE / "ollama.files").read_text("ascii")]
+    lines = [f"AIPet {version} 구성품과 사용권", "", f"Python: {PYTHON}", f"  SHA-256 {DIGEST}", *("  " + name for name in python),
+             f"Ollama: {ENGINE}", "  아래 '엔진 파일'의 고지문을 따릅니다.", "", "[Python 패키지] 원본은 https://pypi.org, 고지문은 lib 안의 각 dist-info 폴더"]
+    licenses = {re.sub("[-_.]+", "-", info.name.split("-")[0]).lower(): package_license(info) for info in (folder / "lib").glob("*.dist-info")}
+    for line in (HERE / "requirements.txt").read_text("utf8").splitlines():
+        if "==" in line:
+            name = re.sub("[-_.]+", "-", line.partition("==")[0]).lower()
+            if name not in licenses:
+                raise SystemExit(f"패키지 고지문 누락: {name}")
+            lines.append(f"{line.split(' ')[0]} | {licenses.pop(name)} | {line.rpartition('sha256:')[2]}")
+    if licenses:
+        raise SystemExit(f"목록에 없는 패키지가 있습니다: {', '.join(licenses)}")
+    lines += ["certifi는 MPL-2.0이며 소스 전체를 수정하지 않고 담았습니다.", "", "[엔진 파일] 이름 | 고지문 | SHA-256"]
+    lines += [f"{name} | {', '.join(files)} | {digest}" for digest, name, files in engine]
+    lines += ["", (HERE / "microsoft-runtime.txt").read_text("utf8")]
     (folder / "COMPONENTS.txt").write_text("\n".join(lines), encoding="utf8")
 
 
@@ -295,6 +358,7 @@ def main():
         if mode == "installed":
             payload, package = package, Path(work) / f"AIPet-Setup-{version}.exe"
             compile_setup(package, version, Path(work), payload)
+            check_private(package.read_bytes(), package.name, private_marks())
         size = sum(f.stat().st_size for f in fresh.rglob("*") if f.is_file())
         digest = sha256(package.read_bytes()).hexdigest()
         packed = package.stat().st_size

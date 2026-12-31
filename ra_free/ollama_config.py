@@ -17,6 +17,16 @@ def options(budget):
     return body
 
 
+# 응답 원문은 남기지 않고 모델을 불러오지 못한 이유만 구분한다.
+def load_error(response):
+    text = response.read(4096).decode("utf8", "replace").lower()
+    if response.status == 404:
+        return "MODEL_NOT_FOUND"
+    if "memory" in text:
+        return "MODEL_MEMORY"
+    return "MODEL_LOAD" if response.status == 500 else "PRELOAD_FAILED"
+
+
 # 모델을 실제 대화 생성 없이 동일한 컨텍스트 크기로 미리 올리고 처음 쓰는 모델은 토큰 수를 측정한다.
 def preload(path):
     from .providers import settings
@@ -43,10 +53,16 @@ def preload(path):
             conn.request("POST", "/api/chat", json.dumps(body).encode(),
                          {"Content-Type": "application/json"})
             with conn.getresponse() as response:
-                if response.status != 200 or json.load(response).get("done") is not True:
+                if response.status != 200:
+                    raise ProviderError(load_error(response), "모델 로딩 실패", response.status)
+                if json.load(response).get("done") is not True:
                     raise ProviderError("PRELOAD_FAILED", "모델 로딩 실패", response.status)
             model_limits.calibrate(path, model, digest, config)
             return {"model": model, "keep_alive": config["keep_alive"], "gpu": model_limits.gpu_share(model)}
+        except ConnectionRefusedError as exc:
+            raise ProviderError("STREAM_CONNECTION", "Ollama 연결 실패") from exc
+        except TimeoutError as exc:
+            raise ProviderError("STREAM_TIMEOUT", "모델 준비 시간 초과") from exc
         except (HTTPException, OSError, ValueError, AttributeError) as exc:
             raise ProviderError("PRELOAD_FAILED", "Ollama 사전 로딩 실패") from exc
         finally:

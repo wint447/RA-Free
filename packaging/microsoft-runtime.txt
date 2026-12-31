@@ -1,0 +1,6 @@
+[Microsoft Visual C++ 런타임]
+runtime 폴더의 vcruntime140.dll, vcruntime140_1.dll과 ollama 폴더의 msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll은
+Microsoft Corporation이 저작권을 가진 재배포 가능 코드이며 수정하지 않고 담았습니다.
+이 파일은 AIPet을 Windows에서 실행하는 용도로만 사용할 수 있습니다. 저작권 표시를 바꾸거나, 법이 허용하는 범위를 넘어
+리버스 엔지니어링하거나, 따로 떼어 배포할 수 없습니다. AIPet을 다시 전달할 때도 같은 조건을 적용해야 합니다.
+Microsoft는 AIPet을 만들거나 보증하지 않습니다.

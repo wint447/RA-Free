@@ -1,6 +1,6 @@
 # RA-Free | Claude Code 인수인계 — 스트리밍 3차
 
-> **현재 시작점** — 20-9-6 업데이트까지 1차 구현. 20-9-4의 라이선스와 최종 배포물 점검이 남아 있고, 다음 구현은 20-9-7 장애 진단과 복구다. 순서와 남은 확인은 [개발방향.md](개발방향.md)의 20-9를 기준으로 한다. 아래 1~8장은 스트리밍 3차 당시의 기록이며 AIPet은 31~47장, 외부 AI의 미확인 항목은 21~22장을 본다.
+> **현재 시작점** — 20-9-7 장애 진단과 복구까지 1차 구현. 20-9-4는 점검을 마쳤고 Microsoft 런타임 배포 권한과 AIPet 사용 조건 결정이 남아 있다. 다음은 20-10 Windows 배포 종합 검증이다. 순서와 남은 확인은 [개발방향.md](개발방향.md)의 20-9를 기준으로 한다. 아래 1~8장은 스트리밍 3차 당시의 기록이며 AIPet은 31~49장, 외부 AI의 미확인 항목은 21~22장을 본다.
 
 **작성 기준 2026-12-29 · 1차 엔진과 2차 성능 관리 완료 · 3차 사용자 실행 환경 완료 · 하이브리드 RAG 10-8 완료**
 
@@ -463,5 +463,20 @@ desktop/ProjectManager.cs와 Chat.cs를 desktop/build.ps1로 함께 빌드한다
 - 교체 전에 AIPet.pending과 백업의 versions.json에 같은 내용을 적고 실행 검사까지 끝난 뒤 지운다. 남아 있으면 앱 실행과 되돌리기를 막고, 설치 파일을 다시 실행할 때 Recover가 프로그램, DB, 설정을 복구한다. 이 파일을 보관본으로 옮기는 코드를 만들지 않는다. 나중에 옛 백업이 새 대화를 덮어쓴다.
 - 교체 뒤 실패하면 스키마가 같아도 백업에서 복원한다. DB 파일의 바이트는 달라질 수 있으므로 시험에서는 maintenance.fingerprint로 내용을 비교한다.
 - 같은 버전 번호로 내용이 다른 파일을 배포하지 않는다. 시험은 tests/check_updates.ps1과 tests/check_update_install.py다.
+
+## 48. 20-9-7 장애 진단과 복구 (DB 변경 없음)
+
+- ra_free/recovery.py가 DB 이상 구분(`problem`, `cause`), 백업 목록, 직접 백업, 복원을 맡는다. 브리지 backups 단건 요청의 op는 save와 restore다. SQLite에서만 동작하며 개발용 PostgreSQL에서는 화면을 숨긴다.
+- 복원은 목록에 있는 백업만 받는다. 임시 폴더에서 검사와 변환을 끝내고 지금 DB를 before-restore 폴더에 보관한 뒤 교체한다. 손상된 DB는 파일 그대로 보관한다. 화면 설정과 .env는 바꾸지 않는다. maintenance.restore는 설치 프로그램의 되돌리기용이며 설정까지 바꾸므로 섞어 쓰지 않는다.
+- 진단은 DB를 변환하기 전에 `problem`을 먼저 호출한다. DB가 손상돼도 backups 요청과 health는 동작해야 하므로 두 경로에서 먼저 DB를 열지 않는다.
+- Python 시작 실패는 PetEngine.Fault, AI 서버 문제는 health.engine_problem, 모델 로드 실패는 ollama_config.load_error가 구분한다. 서버 응답 원문은 기록하지 않는다. 코드 목록은 개발방향.md의 20-9-7에 있다.
+- 화면은 desktop/PetBackups.cs다. 화면 설정 초기화는 AIPet.ResetLook이며 새 표시 설정을 추가하면 PetOptions.Reset의 기본값도 확인한다. 시험은 tests/test_recovery.py와 PetFlow.cs의 Backups다.
+
+## 49. 20-9-4 라이선스와 배포물 점검 (DB 변경 없음)
+
+- packaging/build.py의 `BINARIES`가 엔진 파일별 고지문을, `LICENSES`가 확인한 패키지 사용권을 정한다. 목록에 없으면 빌드가 멈춘다. 조건을 읽고 고지문을 packaging/licenses에 넣은 뒤에만 추가한다.
+- 엔진의 Microsoft 런타임은 ggml-vulkan.dll이 부르는 3개만 담는다. Ollama 버전을 올리면 DLL 연결 관계를 다시 확인한다.
+- audit과 check_private가 .env의 비밀값, 사용자 폴더, 프로젝트 경로를 찾는다. 걸려도 값은 표시하지 않으므로 출력에 값을 추가하지 않는다.
+- 배포판의 pypdf는 7.4.2다. 개발용 .venv는 바꾸지 않았으므로 사용자가 따로 올려야 한다.
 
 HWP 형식 참고 자료 — 이 소프트웨어는 (주)한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.

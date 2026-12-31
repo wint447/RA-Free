@@ -18,6 +18,7 @@ class FakeOllama(ThreadingHTTPServer):
         self.bodies = []
         self.models = []
         self.pulls = []
+        self.fail = None
         Thread(target=self.serve_forever, args=(0.05,), daemon=True).start()
 
     # 대기 중인 응답을 풀고 포트를 닫는다.
@@ -62,6 +63,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.release.wait(10)
                 else:
                     self.line(json.dumps(row).encode() + b"\n")
+            return
+        if self.server.fail:
+            self.send_response(self.server.fail[0])
+            self.end_headers()
+            self.wfile.write(json.dumps(dict(error=self.server.fail[1])).encode())
             return
         mode = body["messages"][-1]["content"].split()[-1]
         if mode == "before":

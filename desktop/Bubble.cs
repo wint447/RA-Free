@@ -340,6 +340,14 @@ sealed partial class Bubble : Window {
         if(!closing && loaded && !busy) await Prepare();
     }
 
+    // 백업에서 복원하면 처음 여는 것처럼 대화와 프로젝트를 다시 읽는다.
+    public async void Restored() {
+        while((loading || resetting) && !closing) await Task.Delay(50);
+        if(closing || busy) return;
+        loaded=false;
+        if(IsVisible) await Prepare();
+    }
+
     // 이전 대화를 골라 이어서 연다. 답변 중이면 바꾸지 않는다.
     public async Task Continue(int owner,string name) {
         while((loading || resetting) && !closing) await Task.Delay(50);
@@ -509,8 +517,7 @@ sealed partial class Bubble : Window {
     // 엔진이 보낸 오류는 그대로, 통신 실패는 점검할 위치로 안내한다.
     internal static string Reason(Exception ex) {
         return ex is InvalidOperationException && ex.Message.Contains("[") ? ex.Message
-            : PetPaths.Packaged ? "Python 연결 실패. AIPet.exe 옆의 runtime과 app 폴더를 확인하세요."
-            : "Python 연결 실패. AIPet.exe가 .venv와 desktop_bridge.py가 있는 프로젝트 폴더에 있는지 확인하세요.";
+            : String.Join(" [",PetEngine.Fault(ex).Reverse())+"]";
     }
 
     // 캐릭터를 종료할 때 진행 중인 작업에 종료를 알리고 창을 닫는다.

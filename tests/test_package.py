@@ -65,6 +65,38 @@ class PackageTests(unittest.TestCase):
                 build.audit(package, source)
             file.unlink()
 
+    # 비밀값과 개인 경로는 파일 형식이나 인코딩이 달라도 찾아내고 값은 표시하지 않는다.
+    def test_private_values(self):
+        (self.base / ".env").write_text("GEMINI_API_KEY='secret-value-1'\nDB_HOST=localhost-name\n#OLD_KEY=comment-value\n", "utf8")
+        marks = build.private_marks(self.base)
+        self.assertEqual({name for name, _ in marks}, {"사용자 폴더", "프로젝트 경로", "GEMINI_API_KEY"})
+        for data in (b"\x00secret-value-1\x00", "secret-value-1".encode("utf-16-le"), str(ROOT).encode()):
+            with self.assertRaises(SystemExit) as caught:
+                build.check_private(data, "a.pyc", marks)
+            self.assertNotIn("secret-value-1", str(caught.exception))
+        build.check_private(b"localhost-name comment-value", "a.pyc", marks)
+
+    # 고지문이 정해지지 않은 엔진 파일이나 처음 보는 사용권은 담지 않는다.
+    def test_licenses(self):
+        rows = [row[66:] for row in (ROOT / "packaging" / "ollama.files").read_text("ascii").splitlines()]
+        for name in rows:
+            if name.endswith((".dll", ".exe")):
+                self.assertTrue(build.notice(name))
+        for name in ("lib/ollama/new.dll", "lib/ollama/vulkan/concrt140.dll"):
+            self.assertNotIn(name, rows)
+            with self.assertRaises(SystemExit):
+                build.notice(name)
+        info = self.base / "demo-1.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text("Name: demo\nLicense-Expression: MIT\n\nLicense: GPL", "utf8")
+        with self.assertRaises(SystemExit):
+            build.package_license(info)
+        (info / "LICENSE").write_text("x")
+        self.assertEqual(build.package_license(info), "MIT")
+        (info / "METADATA").write_text("Name: demo\nLicense: GPL-3.0\n\n", "utf8")
+        with self.assertRaises(SystemExit):
+            build.package_license(info)
+
     # 실제 소스에서 엔진 파일만 복사된다.
     def test_app_files(self):
         build.copy_app(self.base)

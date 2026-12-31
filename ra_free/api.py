@@ -51,7 +51,7 @@ class ModelQuestion(BaseModel, extra="forbid"):
 
 # 지정한 DB를 사용하는 FastAPI 앱과 경로를 구성한다.
 def create_app(db=DB):
-    app = FastAPI(title="RA-Free", version="0.3.4")
+    app = FastAPI(title="RA-Free", version="0.3.6")
     app.include_router(router(db))
     app.include_router(engine_router(db))
     app.include_router(project_router(db))

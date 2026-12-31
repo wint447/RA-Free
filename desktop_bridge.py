@@ -17,7 +17,7 @@ from ra_free.core.cancellation import Cancellation, Cancelled
 from ra_free.engine import STREAMING, chat, stream_chat
 from ra_free.ollama_config import options, preload
 from ra_free.ollama_endpoint import answers, command, mode, url
-from ra_free import external, health, records, model_limits, model_setup, pricing, model_registry as registry
+from ra_free import external, health, records, recovery, model_limits, model_setup, pricing, model_registry as registry
 from ra_free.providers import local_model
 from ra_free.rag import index as rag, management
 from ra_free.tools.builtin import TOOLS
@@ -46,6 +46,8 @@ GUIDE = {
     "STREAM_INVALID_RESPONSE": "모델이 올바른 답변을 반환하지 않았습니다. 다시 시도하세요.",
     "MODEL_PULL": "모델을 내려받지 못했습니다. 인터넷 연결과 디스크 여유 공간을 확인한 뒤 다시 시도하세요. 받은 부분부터 이어받습니다.",
     "PRELOAD_FAILED": "모델을 미리 준비하지 못했습니다. Ollama와 모델 설정을 확인하세요.",
+    "MODEL_MEMORY": "메모리가 부족해 모델을 실행하지 못했습니다. 다른 프로그램을 닫고 다시 시도하세요.",
+    "MODEL_LOAD": "모델을 불러오지 못했습니다. 모델 파일이 손상되었을 수 있습니다. 설정의 로컬 AI 모델에서 검사하거나 다시 받으세요.",
     "CONTEXT_LIMIT": "질문이나 지침이 입력 한도를 초과했습니다. 내용을 줄이거나 나누어 보내세요.",
     "CONFIG_OR_INPUT": "환경 설정과 입력 내용을 확인하세요.",
     "DATABASE": "대화 저장소 오류로 답변을 저장하지 못했습니다.",
@@ -146,6 +148,8 @@ def handle(req, db=DB):
     if req["action"] == "model_storage":
         from ra_free.model_storage import operate
         return operate(req, db)
+    if req["action"] == "backups":
+        return recovery.handle(req, db)
     if req["action"] == "records":
         return handle_records(req, db)
     if req["action"] in ("projects", "index"):
@@ -215,15 +219,16 @@ def dispatch():
         try:
             load_env()
             req = json.loads(sys.stdin.buffer.read())
-            name = "desktop." + (req["action"] if req["action"] in ("send", "health", "projects", "index", "models", "limits", "cost", "budget", "tools", "check_preview", "review_edit", "apply_edit", "review_restore", "apply_restore", "recent_edits", "estimate", "records") else "load")
+            name = "desktop." + (req["action"] if req["action"] in ("send", "health", "projects", "index", "models", "limits", "cost", "budget", "tools", "check_preview", "review_edit", "apply_edit", "review_restore", "apply_restore", "recent_edits", "estimate", "records", "backups") else "load")
             event(name + ".start")
             result = handle(req)
             event(name + ".done")
             return result
         except Exception as exc:
             event("desktop.failed", exc=exc)
-            detail = str(exc) if isinstance(exc, (ValueError, ProviderError)) else "대화 처리에 실패했습니다."
-            return dict(error=f"{detail}\n[{classify(exc)} / {rid}]")
+            reason = recovery.cause(exc)
+            detail = recovery.GUIDE[reason] if reason else str(exc) if isinstance(exc, (ValueError, ProviderError)) else "대화 처리에 실패했습니다."
+            return dict(error=f"{detail}\n[{reason or classify(exc)} / {rid}]")
 
 
 # 종료 시 입력 객체 잠금이 남지 않도록 파이프에서 직접 한 행씩 읽는다.

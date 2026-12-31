@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import sys
 
 HOST, DEFAULT = "127.0.0.1", 11434
@@ -40,6 +41,15 @@ def answers(timeout=1):
         return False
     finally:
         conn.close()
+
+
+# Ollama가 아닌 프로그램이라도 포트를 열어 두었는지 확인한다.
+def occupied():
+    try:
+        with socket.create_connection(address(), 1):
+            return not answers()
+    except OSError:
+        return False
 
 
 # Windows 앱 목록에 등록된 Ollama의 설치 폴더를 찾는다.

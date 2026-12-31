@@ -124,6 +124,14 @@ sealed class PetActor {
         return true;
     }
 
+    // 캐릭터 선택을 지우고 처음 실행할 때의 모습으로 돌린다. 스킨 파일은 남긴다.
+    public void Default() {
+        try { File.Delete(choice); } catch(IOException) {} catch(UnauthorizedAccessException) {}
+        LoadSkin();
+        Show(false);
+        Play("wave");
+    }
+
     // 사용자가 만졌음을 기록하고 앉아 있으면 일어난다.
     public void Touch() { touched=DateTime.Now; if(mood=="sit") Play("idle"); }
 
