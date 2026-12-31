@@ -391,4 +391,11 @@ desktop/ProjectManager.cs와 Chat.cs를 desktop/build.ps1로 함께 빌드한다
 - desktop/PetProjects.cs의 Register가 브리지 reindex에 path를 보낸다. 엔진은 rag.register로 등록한 뒤 START에 project_id를 담고 INDEX_PROGRESS와 report를 전달한다.
 - 중지하면 등록은 남고 색인은 저장되지 않는다. 다음 질문 때 자동 색인한다. 색인 중에는 loading을 함께 켜서 초기화와 대화 전환을 막는다.
 
+## 40. AIPet 첫 실행 모델 안내 (DB 변경 없음)
+
+- 브리지 preload에 guide=true를 넣으면 모델을 쓸 수 없을 때 SETUP 이벤트(state는 missing, stopped, download, choose, selected)를 보내고 PRELOAD_SKIPPED로 끝난다. RA-Free.exe는 guide를 보내지 않으므로 기존 이벤트만 받는다.
+- 판단과 내려받기는 ra_free/model_setup.py에 있다. 선택한 적이 없고 대화 모델이 하나뿐일 때만 자동 선택한다. 저장값이나 .env의 모델이 없으면 다른 모델로 바꾸지 않고 묻는다.
+- pull은 CATALOG에 있는 모델만 허용하며 사용자가 받기를 눌렀을 때만 실행한다. 새 모델은 실제로 검증한 뒤 추가한다. 무결성 검사와 이어받기는 Ollama가 처리한다.
+- desktop/PetSetup.cs를 말풍선과 설정 창이 함께 쓴다. 모델이 바뀌면 PetSetup.Announce로 다른 화면에 알린다.
+
 HWP 형식 참고 자료 — 이 소프트웨어는 (주)한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.

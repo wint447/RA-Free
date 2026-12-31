@@ -17,7 +17,7 @@ from ra_free.database import DB, repository
 from ra_free.core.cancellation import Cancellation, Cancelled
 from ra_free.engine import STREAMING, chat, stream_chat
 from ra_free.ollama_config import options, preload
-from ra_free import external, health, model_limits, pricing, model_registry as registry
+from ra_free import external, health, model_limits, model_setup, pricing, model_registry as registry
 from ra_free.providers import local_model
 from ra_free.rag import index as rag, management
 from ra_free.tools.builtin import TOOLS
@@ -44,6 +44,7 @@ GUIDE = {
     "STREAM_INTERRUPTED": "답변이 끝나기 전에 Ollama 연결이 종료되었습니다. 다시 시도하세요.",
     "STREAM_MODEL": "모델에서 생성 오류가 발생했습니다. 다시 시도하세요.",
     "STREAM_INVALID_RESPONSE": "모델이 올바른 답변을 반환하지 않았습니다. 다시 시도하세요.",
+    "MODEL_PULL": "모델을 내려받지 못했습니다. 인터넷 연결과 디스크 여유 공간을 확인한 뒤 다시 시도하세요. 받은 부분부터 이어받습니다.",
     "PRELOAD_FAILED": "모델을 미리 준비하지 못했습니다. Ollama와 모델 설정을 확인하세요.",
     "CONTEXT_LIMIT": "질문이나 지침이 입력 한도를 초과했습니다. 내용을 줄이거나 나누어 보내세요.",
     "CONFIG_OR_INPUT": "환경 설정과 입력 내용을 확인하세요.",
@@ -238,7 +239,10 @@ def listen(lines, rid, token, closed, approvals=None):
 
 
 # 준비 상태를 알리면서 Ollama를 시작하고 설정에 따라 모델을 미리 올린다.
-def prepare_model(emit, token, db):
+def prepare_model(emit, token, db, guide=False):
+    if guide and not guide_setup(emit, token, db):
+        emit(dict(type="PRELOAD_SKIPPED"))
+        return
     ensure_ollama(token)
     if options(None)["keep_alive"] == 0:
         emit(dict(type="PRELOAD_SKIPPED"))
@@ -246,6 +250,28 @@ def prepare_model(emit, token, db):
     emit(dict(type="MODEL_LOADING"))
     result = preload(db)
     emit(dict(type="PRELOAD_READY", model=result["model"], gpu=result.get("gpu")))
+
+
+# 대화 모델을 쓸 수 있는지 확인하고, 사용자가 할 일이 남았으면 안내할 내용을 보낸다.
+def guide_setup(emit, token, db):
+    try:
+        ensure_ollama(token)
+    except ProviderError:
+        data = model_setup.offline()
+    else:
+        data = model_setup.prepare(db)
+    if data["state"] != "ready":
+        emit(dict(type="SETUP", setup=data))
+    return data["state"] in ("ready", "selected")
+
+
+# 사용자가 받기를 누른 추천 모델을 내려받고 진행률을 전달한다.
+def pull_model(req, emit, token, db):
+    emit(dict(type="START"))
+    ensure_ollama(token)
+    model = model_setup.pull(db, req.get("model"),
+                             lambda done, total: emit(dict(type="PULL_PROGRESS", done=done, total=total)), token)
+    emit(dict(type="COMPLETED", model=model))
 
 
 # 엔진 이벤트를 저장 완료까지 순서대로 창에 전달한다.
@@ -453,7 +479,7 @@ def serve_stream(fd, out, db=DB):
             except ValueError as exc:
                 raise ValueError("잘못된 요청 형식입니다.") from exc
             action = req.get("action") if isinstance(req, dict) else None
-            if action not in ("agent", "stream", "external", "preload", "vectors", "reindex", "command", "diagnose"):
+            if action not in ("agent", "stream", "external", "preload", "vectors", "reindex", "command", "diagnose", "pull"):
                 raise ValueError("지원하지 않는 요청입니다.")
             if action == "command":
                 item = commands.confirm(req, db, emit, lines, token)
@@ -487,18 +513,20 @@ def serve_stream(fd, out, db=DB):
                 ask_external(req, emit, token, db)
             elif action == "reindex":
                 reindex(req, emit, token, db)
+            elif action == "pull":
+                pull_model(req, emit, token, db)
             elif action == "vectors":
                 update_vectors(req, emit, token, db)
             else:
                 # 사전 로딩은 저장할 내용이 없으므로 창이 닫히면 완료를 기다리지 않는다.
                 Thread(target=copy_context().run, daemon=True,
-                       args=(preload_job,)).start()
+                       args=(preload_job, req.get("guide") is True)).start()
                 closed.wait()
             event(f"desktop.{action}.closed")
 
         # 사전 로딩이 끝나면 대기 중인 주 스레드를 깨운다.
-        def preload_job():
-            guarded(prepare_model, emit, token, db)
+        def preload_job(guide):
+            guarded(prepare_model, emit, token, db, guide)
             closed.set()
 
         guarded(start)

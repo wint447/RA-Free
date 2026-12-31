@@ -34,6 +34,7 @@ sealed partial class Bubble : Window {
     readonly DispatcherTimer clock=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(200) };
     readonly Stopwatch watch=new Stopwatch();
     PetEngine active, warmup;
+    PetSetup setup;
     string phase="", room=First;
     int project;
     bool loading, loaded, busy, closing, filling, hinted, warmed, resetting;
@@ -88,6 +89,7 @@ sealed partial class Bubble : Window {
         projects=(ComboBox)view.FindName("Projects");
         projects.SelectionChanged+=async (s,e)=>{ if(!filling) await Choose(); };
         ConnectAdd();
+        PetSetup.Changed+=ModelChanged;
         room=ReadRoom();
         int.TryParse(ReadText(Chosen),out project);
         send.Click+=async (s,e)=>{ if(busy) await Stop(); else await Ask(); };
@@ -168,25 +170,70 @@ sealed partial class Bubble : Window {
         loading=false;
         send.IsEnabled=fresh.IsEnabled=projects.IsEnabled=true;
         if(!loaded || closing || warmed) { if(loaded) status.Text="준비 완료"; return; }
+        await Warm();
+    }
+
+    // 모델을 미리 준비하고, 고르거나 받아야 할 모델이 있으면 안내를 표시한다.
+    async Task Warm() {
+        if(closing || warmup!=null) return;
+        if(setup!=null && setup.Working) { KeepSetup(); status.Text="모델 받는 중"; return; }
         warmed=true;
-        status.Text="모델 준비 중…";
+        if(!busy) status.Text="모델 준비 중…";
         string result="준비 실패";
+        PetSetupInfo need=null;
         try {
             warmup=new PetEngine();
-            await warmup.Run(new { action="preload" },item=>{
+            await warmup.Run(new { action="preload",guide=true },item=>{
                 if(item.type=="PRELOAD_READY" || item.type=="PRELOAD_SKIPPED") result="준비 완료";
+                else if(item.type=="SETUP" && item.setup.state!="selected") need=item.setup;
+                else if(item.type=="SETUP" && !closing) Note(item.setup.model+" 모델을 사용합니다. 설정에서 바꿀 수 있습니다.",false);
                 else if(item.type=="ERROR" && !closing) Note(Detail(item),true);
             });
         } catch(Exception ex) { if(!closing) Note(Reason(ex),true); }
         warmup=null;
+        if(closing) return;
+        if(need!=null) {
+            result="모델 설정 필요";
+            if(setup==null) setup=new PetSetup(Warm) { Listed=true };
+            setup.Display(need);
+            KeepSetup();
+            scroll.ScrollToEnd();
+        } else if(result=="준비 완료") DropSetup();
         if(result!="준비 완료") warmed=false;
         if(!busy) status.Text=result;
+    }
+
+    // 대화를 비워도 끝나지 않은 모델 안내는 계속 보여준다.
+    void KeepSetup() {
+        if(setup==null) return;
+        messages.Children.Remove(setup);
+        messages.Children.Add(setup);
+    }
+
+    // 모델이 준비되면 안내를 치운다.
+    void DropSetup() {
+        if(setup==null) return;
+        messages.Children.Remove(setup);
+        setup=null;
+    }
+
+    // 말풍선이나 설정에서 모델을 고르면 안내를 치우고 그 모델을 준비한다.
+    async void ModelChanged() {
+        if(setup==null || closing) return;
+        DropSetup();
+        Note("대화 모델이 준비되었습니다. 설정에서 바꿀 수 있습니다.",false);
+        await Warm();
     }
 
     // 질문을 표시하고 답변 조각을 도착하는 대로 이어 붙인다.
     async Task Ask() {
         string question=input.Text.Trim();
         if(question.Length==0 || busy || loading) return;
+        if(setup!=null) {
+            KeepSetup();
+            Note("먼저 위 안내에서 대화 모델을 준비하세요.",true);
+            return;
+        }
         string goal=PetRequest.Parse(question);
         if(goal!=null) {
             if(goal=="" || project==0) {
@@ -279,6 +326,7 @@ sealed partial class Bubble : Window {
         input.Clear();
         Note(PetPaths.Packaged ? "말풍선을 초기화했습니다. 이전 대화는 지우지 않았습니다." : "말풍선을 초기화했습니다. 이전 대화는 RA-Free에서 볼 수 있습니다.",false);
         Welcome();
+        KeepSetup();
         status.Text="초기화됨";
         // 아직 목록과 모델을 준비하지 않았으면 다음에 열 때 불러온다.
         if(!loaded) return;
@@ -435,7 +483,7 @@ sealed partial class Bubble : Window {
     static Brush Paint(string color) { return (Brush)new BrushConverter().ConvertFromString(color); }
 
     // 엔진 오류에 로그 검색용 코드와 추적 번호를 붙인다.
-    static string Detail(PetPacket item) { return item.message+"\n["+item.code+" / "+item.request_id+"]"; }
+    internal static string Detail(PetPacket item) { return item.message+"\n["+item.code+" / "+item.request_id+"]"; }
 
     // 엔진이 보낸 오류는 그대로, 통신 실패는 점검할 위치로 안내한다.
     internal static string Reason(Exception ex) {
@@ -451,5 +499,6 @@ sealed partial class Bubble : Window {
         clock.Stop();
         if(active!=null) active.Disconnect();
         if(warmup!=null) warmup.Disconnect();
+        if(setup!=null) setup.Stop();
     }
 }

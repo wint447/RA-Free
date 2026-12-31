@@ -33,7 +33,8 @@
       <StackPanel>
         <TextBlock Style="{StaticResource Title}" Text="로컬 AI 모델"/>
         <ComboBox Name="Models" Height="28" VerticalContentAlignment="Center"/>
-        <TextBlock Margin="0,7,0,0" FontSize="11.5" Foreground="#6B7280" TextWrapping="Wrap" Text="Ollama에 설치된 대화 모델입니다. RA-Free와 함께 쓰는 설정이며 다음 질문부터 적용됩니다."/>
+        <TextBlock Margin="0,7,0,0" FontSize="11.5" Foreground="#6B7280" TextWrapping="Wrap" Text="Ollama에 설치된 대화 모델입니다. 말풍선과 함께 쓰는 설정이며 다음 질문부터 적용됩니다."/>
+        <StackPanel Name="Setup" Margin="0,8,0,0"/>
       </StackPanel>
     </Border>
     <Border Style="{StaticResource Card}">

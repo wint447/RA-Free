@@ -1,0 +1,99 @@
+"""대화 모델이 없을 때 필요한 준비를 판단하고, 동의한 추천 모델만 Ollama로 내려받는다."""
+from contextlib import closing
+from http.client import HTTPConnection, HTTPException
+import json
+import os
+from pathlib import Path
+import shutil
+
+from . import model_registry as registry
+from .diagnostics import ProviderError
+from .ollama_stream import StreamSocket
+from .providers import local_model
+
+APP = Path(os.getenv("LOCALAPPDATA", "")) / "Programs/Ollama/ollama app.exe"
+# 이 프로젝트에서 실제로 검증한 모델만 추천한다. 크기는 내려받기 전에 안내할 근삿값이다.
+CATALOG = (dict(name="qwen3:4b-instruct", size=2_497_293_803, license="Apache 2.0",
+                note="한국어 대화와 파일 도구를 확인한 기본 모델"),)
+
+
+# Ollama에 연결할 수 없을 때 설치가 필요한지 실행만 하면 되는지 구분한다.
+def offline():
+    found = APP.is_file() or shutil.which("ollama")
+    return dict(state="stopped" if found else "missing", model=None, choices=[], offers=list(CATALOG))
+
+
+# 설치 목록과 현재 선택으로 다음에 할 일을 정한다.
+def describe(rows, name):
+    names = [row["name"] for row in rows if row["selectable"]]
+    ready = bool(name) and registry.full_name(name) in names
+    return dict(state="ready" if ready else "choose" if names else "download",
+                model=registry.full_name(name) if ready else None,
+                choices=[dict(name=row["name"], size=row.get("size")) for row in rows if row["selectable"]],
+                offers=[item for item in CATALOG if item["name"] not in names])
+
+
+# 선택한 적이 없고 쓸 수 있는 모델이 하나뿐이면 저장한다. 사용자가 고른 이름은 바꾸지 않는다.
+def prepare(path):
+    name = local_model(path)[0]
+    data = describe(registry.installed(), name)
+    if data["state"] == "choose" and not name and len(data["choices"]) == 1:
+        return dict(data, state="selected", model=registry.select(path, data["choices"][0]["name"]))
+    return data
+
+
+# 내려받기 진행 상황을 한 행씩 읽는다. 오류 원문에는 경로가 있을 수 있어 전달하지 않는다.
+def progress(response):
+    layers = {}
+    while line := response.readline(1048577):
+        if not line.strip():
+            continue
+        data = json.loads(line)
+        if "error" in data:
+            raise ProviderError("MODEL_PULL", "모델 내려받기 실패")
+        if data.get("status") == "success":
+            yield None
+            return
+        if data.get("digest") and type(data.get("total")) is int:
+            layers[data["digest"]] = data.get("completed") or 0, data["total"]
+        yield sum(done for done, _ in layers.values()), sum(total for _, total in layers.values())
+    raise ProviderError("MODEL_PULL", "완료 신호 전에 연결 종료")
+
+
+# 추천 목록에 있는 모델만 내려받는다. 중지한 부분은 Ollama가 보관해 다음에 이어받는다.
+def pull(path, name, report, cancel):
+    item = next((item for item in CATALOG if item["name"] == name), None)
+    if item is None:
+        raise ValueError("추천 목록에 있는 모델만 받을 수 있습니다.")
+    conn = HTTPConnection("127.0.0.1", 11434, timeout=5)
+    last = None
+    with closing(conn):
+        try:
+            cancel.check()
+            conn.sock = StreamSocket()
+            conn.sock.cancel = cancel
+            conn.sock.settimeout(5)
+            conn.sock.connect(("127.0.0.1", 11434))
+            with cancel.attached(conn.sock):
+                conn.request("POST", "/api/pull", json.dumps(dict(model=name, stream=True)).encode(),
+                             {"Content-Type": "application/json"})
+                with conn.getresponse() as response:
+                    if response.status != 200:
+                        raise ProviderError("MODEL_PULL", "모델 내려받기 실패", response.status)
+                    for step in progress(response):
+                        if step is None:
+                            break
+                        # 조각 정보가 늦게 도착해도 진행률이 뒤로 가지 않도록 안내한 크기를 함께 쓴다.
+                        total = max(step[1], item["size"])
+                        percent = step[0] * 100 // total
+                        if percent != last:
+                            last = percent
+                            report(step[0], total)
+        except (OSError, HTTPException, ValueError, AttributeError) as exc:
+            cancel.check()
+            raise ProviderError("MODEL_PULL", "모델 내려받기 실패") from exc
+    # 이미 쓰는 모델이 있으면 선택을 바꾸지 않는다.
+    current = local_model(path)[0]
+    if describe(registry.installed(), current)["state"] == "ready":
+        return registry.full_name(current)
+    return registry.select(path, name)

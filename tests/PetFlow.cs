@@ -137,6 +137,62 @@ class PetFlow {
         Console.WriteLine("add folder / wrong path / stop OK");
     }
 
+    // 안내 화면에서 글자가 같은 버튼을 찾는다.
+    static Button Find(Panel root,string text) {
+        foreach(var item in root.Children.OfType<UIElement>()) {
+            if(item is Button && (string)((Button)item).Content==text) return (Button)item;
+            var found=item is Panel ? Find((Panel)item,text) : null;
+            if(found!=null) return found;
+        }
+        return null;
+    }
+
+    // 모델이 없는 첫 실행에서 받기·중지·선택을 거치고, 고른 모델을 설정 창에서 바꾼다.
+    static async Task FirstRun(StackPanel messages) {
+        var warm=bubble.GetType().GetMethod("Warm",BindingFlags.Instance|BindingFlags.NonPublic);
+        File.WriteAllText("models.txt","");
+        File.WriteAllText("slow","");
+        await (Task)warm.Invoke(bubble,null);
+        Check(Read<TextBlock>("status").Text=="모델 설정 필요","setup status");
+        var panel=Read<StackPanel>("setup");
+        Read<TextBox>("input").Text="안녕";
+        Click(Read<Button>("send"));
+        Check(!Read<bool>("busy") && Read<TextBox>("input").Text=="안녕","blocked before setup");
+        var get=Find(panel,"받기");
+        Click(get);
+        await Wait(()=>panel.Children.OfType<TextBlock>().Any(x=>x.Text.StartsWith("내려받는 중")),"progress");
+        Click(get);
+        await Wait(()=>(string)get.Content=="이어받기" && get.IsEnabled,"pull stop");
+        Check(File.ReadAllText("models.txt")=="" && messages.Children.Contains(panel),"stopped");
+        File.Delete("slow");
+        Click(get);
+        await Wait(()=>Read<StackPanel>("setup")==null && Read<TextBlock>("status").Text=="준비 완료","pull done");
+        Check(!messages.Children.Contains(panel),"card closed");
+        Console.WriteLine("first run download / stop / resume OK");
+
+        File.WriteAllText("models.txt","a:1\nb:1");
+        await (Task)warm.Invoke(bubble,null);
+        panel=Read<StackPanel>("setup");
+        panel.Children.OfType<ComboBox>().Single().SelectedItem="b:1";
+        Click(Find(panel,"이 모델 사용"));
+        await Wait(()=>Read<StackPanel>("setup")==null && Read<TextBlock>("status").Text=="준비 완료","choose");
+        var assembly=typeof(PetRequest).Assembly;
+        var options=Activator.CreateInstance(assembly.GetType("PetOptions"),Path.GetFullPath("data"));
+        var settings=(Window)Activator.CreateInstance(assembly.GetType("PetSettings"),options,(Action<string>)(x=>{}),(Action<int>)(x=>{}),(Action<string>)(x=>{}),false);
+        settings.ShowActivated=false;
+        settings.Show();
+        var models=(ComboBox)((FrameworkElement)settings.Content).FindName("Models");
+        await Wait(()=>models.IsEnabled && (string)models.SelectedItem=="b:1","settings shows choice");
+        models.SelectedItem="a:1";
+        await Wait(()=>!models.IsEnabled,"settings saving");
+        await Wait(()=>models.IsEnabled,"settings saved");
+        Check((string)models.SelectedItem=="a:1","settings change");
+        settings.Close();
+        await (Task)warm.Invoke(bubble,null);
+        Check(Read<StackPanel>("setup")==null && Read<TextBlock>("status").Text=="준비 완료","choice kept");
+        Console.WriteLine("first run choose / change in settings OK");
+    }
+
     static async Task Flow() {
         Check(PetRequest.Parse("눈에 대한 글을 txt 파일로 작성해줘")=="create \"눈.txt\" 눈에 대한 글을 작성","topic");
         Check(PetRequest.Parse("눈에 대한 글을 docs/winter.txt로 써줘")=="create \"docs/winter.txt\" 눈에 대한 글을 작성","named");
@@ -211,6 +267,7 @@ class PetFlow {
         await VerifyReader(messages);
         await Locate();
         await AddFolder(messages);
+        await FirstRun(messages);
     }
     [STAThread]
     static int Main() {

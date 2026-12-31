@@ -17,6 +17,7 @@ class FakeOllama(ThreadingHTTPServer):
         self.release = Event()
         self.bodies = []
         self.models = []
+        self.pulls = []
         Thread(target=self.serve_forever, args=(0.05,), daemon=True).start()
 
     # 대기 중인 응답을 풀고 포트를 닫는다.
@@ -53,6 +54,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.bodies.append(body)
+        if self.path == "/api/pull":
+            self.send_response(200)
+            self.end_headers()
+            for row in self.server.pulls:
+                if row == "wait":
+                    self.server.release.wait(10)
+                else:
+                    self.line(json.dumps(row).encode() + b"\n")
+            return
         mode = body["messages"][-1]["content"].split()[-1]
         if mode == "before":
             self.server.waiting.set()

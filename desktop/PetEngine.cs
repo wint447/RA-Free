@@ -10,7 +10,7 @@ public class PetSource { public string path; public int start, end; }
 public class PetTurn { public long id; public string prompt, answer; public PetSource[] sources; }
 // 연결 진단 한 건의 상태와 안내
 public class PetCheck { public string name, state, detail; }
-public class PetReply { public string error, model, content; public string[] names; public PetCheck[] checks; public PetTurn[] rows; public PetProject[] projects; }
+public class PetReply { public PetSetupInfo setup; public string error, model, content; public string[] names; public PetCheck[] checks; public PetTurn[] rows; public PetProject[] projects; }
 
 // 선택할 수 있는 프로젝트. id가 0이면 파일을 보지 않는 일반 대화다.
 public class PetProject {
@@ -22,7 +22,7 @@ public class PetProject {
 }
 // 엔진이 원문으로 확인한 변경 후보. 화면은 순번만 회신한다.
 public class PetCandidate { public string path,reason,excerpt; public int start,end; }
-public class PetPacket { public int project_id,done,total; public PetReport report; public PetCandidate[] candidates; public string type, request_id, content, code, message, finish_reason, label, detail; public long preview_id,task_id,question_id; public long? exit_code; public int elapsed_ms; public string name,approval,target,encoding,diff,state; public PetSource[] sources; }
+public class PetPacket { public int project_id; public long done,total; public PetSetupInfo setup; public PetReport report; public PetCandidate[] candidates; public string type, request_id, content, code, message, finish_reason, label, detail; public long preview_id,task_id,question_id; public long? exit_code; public int elapsed_ms; public string name,approval,target,encoding,diff,state; public PetSource[] sources; }
 
 // 요청 하나를 맡는 Python 자식 프로세스의 통신과 중지를 관리한다.
 sealed class PetEngine {

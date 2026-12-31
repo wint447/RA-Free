@@ -18,6 +18,7 @@ sealed class PetSettings : Window {
     readonly StackPanel checks;
     readonly TextBlock result;
     readonly Button again;
+    readonly PetSetup setup;
     bool filling, busy;
 
     // 바뀐 설정은 저장 버튼 없이 캐릭터에 바로 전달한다.
@@ -48,11 +49,18 @@ sealed class PetSettings : Window {
         ((Button)view.FindName("Moves")).Click+=(s,e)=>act("동작 보기");
         again.Click+=async (s,e)=>await Inspect();
         ((Button)view.FindName("Logs")).Click+=(s,e)=>OpenLogs();
+        setup=new PetSetup(Inspect);
+        ((StackPanel)view.FindName("Setup")).Children.Add(setup);
+        PetSetup.Changed+=Refresh;
+        Closed+=(s,e)=>{ PetSetup.Changed-=Refresh; setup.Stop(); };
         Sync();
         Loaded+=async (s,e)=>await Inspect();
         // 메뉴에서 바꾼 뒤 돌아와도 현재 값을 보여준다.
         Activated+=(s,e)=>Sync();
     }
+
+    // 말풍선에서 모델을 고르거나 받으면 목록을 새로 읽는다.
+    async void Refresh() { await Inspect(); }
 
     // 저장된 설정을 화면에 맞춘다.
     void Sync() {
@@ -77,6 +85,7 @@ sealed class PetSettings : Window {
             foreach(string name in reply.names ?? new string[0]) models.Items.Add(name);
             models.SelectedItem=reply.model;
             filling=false;
+            setup.Display(reply.setup);
             int bad=(reply.checks ?? new PetCheck[0]).Count(x=>x.state=="fail");
             result.Text=(bad==0 ? "정상" : "문제 "+bad+"건")+"  ·  "+DateTime.Now.ToString("HH:mm:ss");
         } catch(Exception ex) {
@@ -99,8 +108,9 @@ sealed class PetSettings : Window {
         try { await Task.Run(()=>PetEngine.Call(new { action="models",model=name })); }
         catch(Exception ex) { failure=Bubble.Reason(ex); }
         busy=false;
+        if(failure==null) { PetSetup.Announce(); return; }
         await Inspect();
-        if(failure!=null) Add("모델 변경","fail",failure);
+        Add("모델 변경","fail",failure);
     }
 
     // 상태를 색과 글자로 함께 표시한다.

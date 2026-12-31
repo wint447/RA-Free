@@ -27,6 +27,21 @@ import desktop_bridge as b
 b.load_env=lambda:None
 b.ensure_ollama=lambda *a,**kw:None
 b.registry.suggest=lambda *a,**kw:None
+import ra_free.engine as engine, ra_free.model_registry as registry
+# models.txt가 있으면 첫 실행처럼 그 안에 적힌 모델만 설치된 것으로 본다.
+def installed(*a,**kw):
+    file=Path.cwd()/'models.txt'
+    names=file.read_text('utf8').split() if file.exists() else ['demo:latest']
+    return [dict(name=n,size=1,context_length=8192,capabilities=['tools'],selectable=True,reason=None) for n in names]
+registry.installed=installed
+b.preload=lambda db:dict(model='demo')
+def pull(db,name,report,cancel):
+    import time
+    for i in range(1,101 if (Path.cwd()/'slow').exists() else 4):
+        cancel.check(); report(i*10**7,3*10**9); time.sleep(.05)
+    (Path.cwd()/'models.txt').write_text(name,'utf8')
+    return registry.select(db,name)
+b.model_setup.pull=pull
 if "--stream" not in sys.argv:
     import json
     try:
@@ -35,8 +50,6 @@ if "--stream" not in sys.argv:
         reply=dict(error=str(exc))
     print(json.dumps(reply))
     sys.exit(0)
-import ra_free.engine as engine, ra_free.model_registry as registry
-registry.installed=lambda *a,**kw:[dict(name='demo:latest',capabilities=['tools'])]
 def model(name,context,cancel,messages,tools):
     if any('login_user' in str(m) for m in messages) and not any('sample.txt' in str(m) for m in messages):
         yield 'DELTA',dict(content='Example\\n```python\\n    hello()\\n```\\n~~~sql\\nSELECT 1;\\n~~~')
@@ -53,4 +66,4 @@ b.serve_stream(0,sys.stdout.buffer,Path.cwd()/'test.db')
     shutil.copy(root/'tests/PetFlow.cs',p)
     env=dict(os.environ,PET_TEST_ROOT=str(root),PYTHONPATH=str(root/'.venv/Lib/site-packages'),OLLAMA_MODEL='demo',DB_BACKEND='sqlite')
     subprocess.run([str(fw/'csc.exe'),'/nologo','/codepage:65001','/r:AIPet.exe','/r:System.Xaml.dll',*['/r:'+str(fw/'WPF'/name) for name in ['PresentationCore.dll','PresentationFramework.dll','WindowsBase.dll']],'PetFlow.cs'],cwd=p,check=True)
-    subprocess.run([str(p/'PetFlow.exe')],cwd=p,env=env,timeout=70,check=True)
+    subprocess.run([str(p/'PetFlow.exe')],cwd=p,env=env,timeout=90,check=True)

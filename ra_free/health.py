@@ -1,5 +1,5 @@
 """AI 서버, 모델, DB 연결 상태를 화면에 보여줄 문장으로 정리한다."""
-from . import external, model_registry as registry
+from . import external, model_registry as registry, model_setup
 from .database import DB, backend, db_engine, repository
 from .diagnostics import classify, event
 from .providers import local_model
@@ -41,20 +41,20 @@ def check_models(name):
     try:
         rows = registry.installed()
     except Exception as exc:
-        return [failed("Ollama", exc, "연결하지 못했습니다. Ollama를 실행한 뒤 다시 검사하세요.")], []
+        return [failed("Ollama", exc, "연결하지 못했습니다. Ollama를 실행한 뒤 다시 검사하세요.")], [], model_setup.offline()
     names = [item["name"] for item in rows if item["selectable"]]
     checks = [row("Ollama", "ok", f"연결됨, 대화 모델 {len(names)}개 설치")]
     if not name:
-        checks.append(row("대화 모델", "fail", "선택한 모델이 없습니다. 아래에서 선택하거나 .env에 OLLAMA_MODEL을 적으세요."))
+        checks.append(row("대화 모델", "fail", "선택한 모델이 없습니다. 위의 로컬 AI 모델에서 고르거나 새로 받으세요."))
     elif registry.full_name(name) in names:
         checks.append(row("대화 모델", "ok", name))
     else:
-        checks.append(row("대화 모델", "fail", f"{name} 모델을 쓸 수 없습니다. 다른 모델을 고르거나 ollama pull로 설치하세요."))
+        checks.append(row("대화 모델", "fail", f"{name} 모델을 쓸 수 없습니다. 위의 로컬 AI 모델에서 다른 모델을 고르세요."))
     if any(item["name"] == VECTOR_MODEL for item in rows):
         checks.append(row("검색용 모델", "ok", VECTOR_MODEL))
     else:
         checks.append(row("검색용 모델", "warn", f"없음. 낱말 검색만 사용합니다. ollama pull {VECTOR_MODEL}"))
-    return checks, names
+    return checks, names, model_setup.describe(rows, name)
 
 
 # 한쪽이 실패해도 나머지를 계속 검사한다. 키와 접속 정보는 결과에 넣지 않는다.
@@ -63,8 +63,9 @@ def inspect(db):
     if name is None:
         # DB가 꺼져 있어도 .env의 모델은 확인할 수 있다.
         name = local_model()[0]
-    models, names = check_models(name)
+    models, names, setup = check_models(name)
     outside = external.choices()
     text = ", ".join(f"{item['provider']} {item['model']}" for item in outside)
     keys = row("외부 AI", "ok", f"설정됨: {text} (키 유효성은 검사하지 않음)" if outside else "설정하지 않음 (선택 사항)")
-    return dict(checks=models + store + [keys], names=names, model=registry.full_name(name) if name else None)
+    return dict(checks=models + store + [keys], names=names, setup=setup,
+                model=registry.full_name(name) if name else None)
