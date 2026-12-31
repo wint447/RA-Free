@@ -368,9 +368,9 @@ desktop/ProjectManager.cs와 Chat.cs를 desktop/build.ps1로 함께 빌드한다
 ## 36. 20-5 산책, 고정, 전체 화면 대응 1차 (DB 변경 없음)
 
 - PetLife.cs의 PetOptions가 data/aipet-options.txt에 walk, lock, top, fullscreen을 저장한다. 산책과 고정은 함께 켜지지 않는다.
-- PetWalker는 놓은 자리(Anchor) 좌우 220 안에서 걷는다. 마우스를 올리거나 말풍선을 열거나 대화 상태가 바뀌면 멈춘다. 걸은 위치는 저장하지 않는다.
+- PetWalker는 캐릭터가 있는 모니터의 좌우 끝까지 걷고, 높이는 놓은 자리의 위아래 80 안에서만 바꾼다. 켜면 1초 뒤 출발하고 도착하면 3~7초 쉰다. 마우스를 올리거나 말풍선을 열거나 대화 상태가 바뀌면 멈춘다. 걸은 위치는 저장하지 않는다.
 - FullScreen.Covers는 앞쪽 창의 크기와 종류만 1.5초마다 확인하고 제목이나 내용은 읽지 않는다. 숨길 때는 AIPet.Present가 산책과 애니메이션을 멈춘다.
-- 개인 스킨은 위치만 옮긴다. 발과 몸 방향은 내장 캐릭터에만 적용한다.
+- 개인 스킨은 전체를 뒤뚱거리며 걷는다. 내장 캐릭터는 Pet.xaml의 Side(옆모습)로 바꿔 팔다리를 젓는다.
 
 ## 37. 20-7 설정 창과 연결 진단 1차 (DB 변경 없음)
 
@@ -397,5 +397,12 @@ desktop/ProjectManager.cs와 Chat.cs를 desktop/build.ps1로 함께 빌드한다
 - 판단과 내려받기는 ra_free/model_setup.py에 있다. 선택한 적이 없고 대화 모델이 하나뿐일 때만 자동 선택한다. 저장값이나 .env의 모델이 없으면 다른 모델로 바꾸지 않고 묻는다.
 - pull은 CATALOG에 있는 모델만 허용하며 사용자가 받기를 눌렀을 때만 실행한다. 새 모델은 실제로 검증한 뒤 추가한다. 무결성 검사와 이어받기는 Ollama가 처리한다.
 - desktop/PetSetup.cs를 말풍선과 설정 창이 함께 쓴다. 모델이 바뀌면 PetSetup.Announce로 다른 화면에 알린다.
+
+## 41. 20-8-4 배포 패키징 (DB 변경 없음)
+
+- packaging/build.py가 AIPet.exe, runtime(휴대용 Python), lib(패키지), app(엔진)을 dist에 모은다. 화면 소스가 EXE보다 새로우면 중단하므로 build-aipet.ps1을 먼저 실행한다.
+- 패키지를 추가하거나 버전을 올리면 packaging/requirements.txt에 버전과 해시를 함께 적는다. 엔진에 .py, .sql, .ini, .mako가 아닌 파일을 두면 빌드가 중단되므로 ALLOWED를 검토한다.
+- runtime/python312._pth가 찾을 위치를 고정한다. 이 때문에 배포판 Python은 작업 폴더의 모듈을 읽지 못하며, commands.plan은 .venv가 없는 프로젝트의 테스트를 거절한다.
+- 개발용 .venv의 기반 Python을 시스템 Python으로 바꾸지 않는다. Codex 샌드박스 계정이 읽지 못한다.
 
 HWP 형식 참고 자료 — 이 소프트웨어는 (주)한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.

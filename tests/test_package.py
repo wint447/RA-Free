@@ -1,0 +1,71 @@
+"""배포 폴더에 개인 파일이 들어가지 않고 이전 사용자 데이터가 유지되는지 검증한다."""
+import importlib.util
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("package_build", ROOT / "packaging" / "build.py")
+build = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build)
+
+
+# 내려받기 없이 파일 선별과 교체 규칙만 확인한다.
+class PackageTests(unittest.TestCase):
+    # 테스트마다 빈 폴더를 준비한다.
+    def setUp(self):
+        self.base = Path(self.enterContext(TemporaryDirectory()))
+
+    # 실제 소스에서 엔진 파일만 복사된다.
+    def test_app_files(self):
+        build.copy_app(self.base)
+        names = {f.relative_to(self.base).as_posix() for f in self.base.rglob("*") if f.is_file()}
+        self.assertTrue({"desktop_bridge.py", "alembic.ini", "ra_free/paths.py", "ra_free/database/v1.sql",
+                         "migrations/env.py"} <= names)
+        self.assertFalse([n for n in names if ".env" in n or n.endswith((".db", ".log", ".pyc", ".png"))])
+
+    # 엔진 폴더에 섞인 설정 파일이나 DB는 조용히 담지 않고 중단한다.
+    def test_unexpected_file(self):
+        root = self.base / "root"
+        (root / "ra_free").mkdir(parents=True)
+        for name in (".env", "memo.db"):
+            (root / "ra_free" / name).write_text("x")
+            with self.assertRaises(SystemExit):
+                build.copy_app(self.base / "out", root)
+            (root / "ra_free" / name).unlink()
+
+    # 다시 만들어도 포터블판에서 쓰던 data는 그대로 남고 예전 프로그램 파일은 없어진다.
+    def test_replace_keeps_data(self):
+        target, fresh = self.base / "AIPet", self.base / "fresh"
+        (target / "data").mkdir(parents=True)
+        (target / "data" / "ra_free.db").write_text("대화", "utf8")
+        (target / "old.txt").write_text("old")
+        fresh.mkdir()
+        (fresh / "AIPet.exe").write_text("new")
+        build.replace(fresh, target)
+        self.assertEqual((target / "data" / "ra_free.db").read_text("utf8"), "대화")
+        self.assertEqual(sorted(p.name for p in target.iterdir()), ["AIPet.exe", "data"])
+        self.assertEqual([p.name for p in self.base.iterdir()], ["AIPet"])
+
+    # 소스를 고친 뒤 EXE를 다시 빌드하지 않았으면 중단한다.
+    def test_stale_exe(self):
+        (self.base / "desktop").mkdir()
+        exe, source = self.base / "AIPet.exe", self.base / "desktop" / "PetPaths.cs"
+        exe.write_text("x")
+        source.write_text("x")
+        os.utime(source, (1, 1))
+        self.assertEqual(build.check_exe(self.base), exe)
+        os.utime(exe, (0, 0))
+        with self.assertRaises(SystemExit):
+            build.check_exe(self.base)
+
+    # 배포 패키지가 pyproject의 필수 의존성을 빠뜨리지 않는다.
+    def test_requirements(self):
+        rows = [line.lower() for line in (ROOT / "packaging" / "requirements.txt").read_text("utf8").splitlines() if "==" in line]
+        self.assertTrue(all("--hash=sha256:" in row for row in rows))
+        self.assertLessEqual({"sqlalchemy", "alembic", "httpx", "pypdf"}, {row.partition("==")[0] for row in rows})
+
+
+if __name__ == "__main__":
+    unittest.main()

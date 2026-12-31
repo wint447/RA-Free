@@ -60,11 +60,26 @@ def progress(response):
     raise ProviderError("MODEL_PULL", "완료 신호 전에 연결 종료")
 
 
+# 모델 폴더의 남은 용량을 확인한다. 이어받을 조각은 이미 자리를 차지하므로 필요한 용량에서 뺀다.
+def check_space(size):
+    try:
+        folder = Path(os.getenv("OLLAMA_MODELS") or Path.home() / ".ollama" / "models")
+        partial = sum(file.stat().st_size for file in (folder / "blobs").glob("*-partial"))
+        free = shutil.disk_usage(folder).free
+    except (OSError, RuntimeError):
+        # 위치를 알 수 없으면 막지 않는다. 공간이 부족하면 Ollama가 오류를 돌려준다.
+        return
+    need = max(0, size - partial)
+    if free < need:
+        raise ValueError(f"디스크 공간이 부족합니다. {need / 1e9:.1f} GB가 필요하지만 {folder.anchor}에 {free / 1e9:.1f} GB만 남았습니다.")
+
+
 # 추천 목록에 있는 모델만 내려받는다. 중지한 부분은 Ollama가 보관해 다음에 이어받는다.
 def pull(path, name, report, cancel):
     item = next((item for item in CATALOG if item["name"] == name), None)
     if item is None:
         raise ValueError("추천 목록에 있는 모델만 받을 수 있습니다.")
+    check_space(item["size"])
     conn = HTTPConnection("127.0.0.1", 11434, timeout=5)
     last = None
     with closing(conn):

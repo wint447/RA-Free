@@ -58,16 +58,16 @@ sealed class PetOptions {
     }
 }
 
-// 놓은 자리를 기준으로 좌우 가까운 곳만 천천히 걷는다. 저장한 위치는 바꾸지 않는다.
+// 지금 있는 모니터의 좌우 끝까지 걷고 높이는 놓은 자리 근처에서만 바꾼다. 저장한 위치는 바꾸지 않는다.
 sealed class PetWalker {
-    const double Range=220, Speed=36;
+    const double Near=160, Speed=70, Climb=80;
     readonly Window pet;
     readonly PetActor actor;
     readonly Func<bool> allowed;
     readonly Func<Rect> area;
     readonly DispatcherTimer rest=new DispatcherTimer(), step=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(33) };
     readonly Random random=new Random();
-    double home, target;
+    double target, level, row=Double.NaN, reached;
     DateTime last;
 
     // 걸어도 되는 상태와 움직일 수 있는 화면 영역을 확인하는 방법을 받는다.
@@ -76,21 +76,32 @@ sealed class PetWalker {
         actor=player;
         allowed=check;
         area=bounds;
-        rest.Tick+=(s,e)=>{ rest.Stop(); if(!Go(home+(random.NextDouble()*2-1)*Range)) Wait(); };
+        rest.Tick+=(s,e)=>{ rest.Stop(); if(!Go(Pick())) Rest(1.5); };
         step.Tick+=(s,e)=>Step();
     }
 
     // 지금 걷고 있는지 알려준다.
     public bool Walking { get { return step.IsEnabled; } }
 
-    // 사용자가 놓은 자리를 새 기준점으로 삼는다.
-    public void Anchor() { home=pet.Left; }
+    // 산책을 켜면 메뉴가 닫힌 뒤 바로 출발한다.
+    public void Begin() { Rest(1); }
 
     // 다음 산책까지 잠시 쉰다.
-    public void Wait() {
+    public void Wait() { Rest(3+random.Next(5)); }
+
+    // 정한 시간이 지나면 다시 출발해 본다. 마우스나 다른 동작에 막히면 짧게 기다렸다가 반복한다.
+    void Rest(double seconds) {
         rest.Stop();
-        rest.Interval=TimeSpan.FromSeconds(8+random.Next(15));
+        rest.Interval=TimeSpan.FromSeconds(seconds);
         rest.Start();
+    }
+
+    // 화면 안에서 걷는 것이 눈에 띌 만큼 떨어진 곳을 고른다.
+    double Pick() {
+        var space=area();
+        double width=Math.Max(0,space.Width-pet.ActualWidth), x=space.Left+random.NextDouble()*width;
+        if(Math.Abs(x-pet.Left)>=Near) return x;
+        return pet.Left-space.Left>width/2 ? pet.Left-Near : pet.Left+Near;
     }
 
     // 산책 기능을 끄거나 창을 숨길 때 모두 멈춘다.
@@ -102,6 +113,10 @@ sealed class PetWalker {
         var space=area();
         target=Math.Max(space.Left,Math.Min(space.Right-pet.ActualWidth,x));
         if(Math.Abs(target-pet.Left)<30) return false;
+        // 사용자가 옮겼으면 그 높이를 새 기준으로 삼고 위아래로 조금만 벗어난다.
+        if(Double.IsNaN(row) || Math.Abs(pet.Top-reached)>1) row=pet.Top;
+        level=Math.Max(space.Top,Math.Min(space.Bottom-pet.ActualHeight,row+(random.NextDouble()*2-1)*Climb));
+        reached=pet.Top;
         last=DateTime.Now;
         actor.Walk(target>pet.Left);
         step.Start();
@@ -113,7 +128,9 @@ sealed class PetWalker {
         if(!allowed()) { Halt(); Wait(); return; }
         double distance=Speed*Math.Min(0.1,(DateTime.Now-last).TotalSeconds);
         last=DateTime.Now;
-        if(Math.Abs(target-pet.Left)<=distance) { pet.Left=target; Halt(); Wait(); return; }
+        double left=Math.Abs(target-pet.Left);
+        if(left<=distance) { pet.Left=target; pet.Top=reached=level; Halt(); Wait(); return; }
+        pet.Top=reached=pet.Top+(level-pet.Top)*distance/left;
         pet.Left+=target>pet.Left ? distance : -distance;
     }
 

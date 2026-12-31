@@ -150,6 +150,7 @@ powershell -ExecutionPolicy Bypass -File .\desktop\build-aipet.ps1
 | `py`, `ollama` 명령을 찾을 수 없음 | PowerShell을 새로 열기 |
 | `OLLAMA_MODEL 설정이 필요합니다` | `.env`에 모델 이름 입력 |
 | Ollama에 연결할 수 없음 | Ollama 실행 후 `ollama list` 확인 |
+| `.venv`가 있는데 Python 연결 실패 | `.venv`를 만든 Python이 삭제된 경우. `.venv\pyvenv.cfg`의 `home`을 설치된 Python 3.12 폴더로 변경 |
 | DB 연결 실패 | `python.exe -m ra_free.database.postgres`로 확인. PostgreSQL 서비스 실행 여부, 포트, 비밀번호 점검 |
 | `이미 프로젝트 테이블이 있습니다` | 이미 구축한 DB이므로 `schema.sql`을 다시 실행하지 않음 |
 | `.env`의 모델을 바꿔도 그대로임 | 채팅 창에서 `/model reset` 입력 후 다시 열기 |
@@ -197,6 +198,19 @@ powershell -ExecutionPolicy Bypass -File .\desktop\build.ps1
 | `/help` | 명령 목록 보기 |
 | **중지** | 생성 중인 답변 중단. 중단한 답변은 다음 대화에 포함되지 않음 |
 | **일반 대화** 선택 | 파일을 참고하지 않는 대화 |
+
+</details>
+
+<details>
+<summary><b>03　다른 PC에 줄 AIPet 만들기 (선택)</b></summary>
+
+Python과 소스 없이 실행되는 폴더와 압축 파일을 `dist`에 만듭니다. 화면 코드를 고쳤다면 `AIPet.exe`를 먼저 빌드하세요.
+
+```powershell
+.\.venv\Scripts\python.exe packaging\build.py
+```
+
+받는 사람은 압축을 풀고 `AIPet.exe`를 실행하면 됩니다. Ollama와 모델은 처음 실행할 때 안내합니다. 대화와 설정은 압축을 푼 폴더의 `data`에 저장됩니다. 내 `.env`, 대화, 개인 스킨은 들어가지 않습니다.
 
 </details>
 

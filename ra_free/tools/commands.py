@@ -18,6 +18,7 @@ from ..database.repositories import tasks
 from ..rag.index import project_root
 from ..rag.verification import read_verified
 from ..rag.scanner import safe_path
+from ..paths import PACKAGED
 from .registry import load
 
 SECONDS = 120
@@ -58,6 +59,9 @@ def plan(db, project, kind):
         raise ValueError("tests 폴더가 없습니다.")
     exe = root / (".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")
     if not exe.is_file():
+        # 배포판의 Python은 프로젝트 폴더를 읽지 않으므로 파일만 검사하는 문법 검사에만 쓴다.
+        if PACKAGED and kind not in ("check", "desktop"):
+            raise ValueError("이 프로젝트의 .venv가 없어 실행할 수 없습니다. 프로젝트 폴더에 가상환경을 만든 뒤 다시 시도하세요.")
         exe = Path(sys.executable)
     args = ("-X", "utf8", *PRESETS[kind][0])
     if kind == "desktop":

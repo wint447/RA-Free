@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import socket
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -127,6 +128,20 @@ class SetupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.pull([], "other:1b")
         self.assertEqual(local_model(self.db)[0], "")
+
+    # 공간이 부족하면 요청하지 않고, 받아 둔 조각이 있으면 남은 만큼만 요구한다.
+    def test_disk_space(self):
+        folder = self.db.parent / "models"
+        (folder / "blobs").mkdir(parents=True)
+        os.environ["OLLAMA_MODELS"] = str(folder)
+        with patch("shutil.disk_usage", return_value=SimpleNamespace(free=500)):
+            with self.assertRaisesRegex(ValueError, "디스크 공간"):
+                self.pull([])
+            self.assertEqual(self.ollama.bodies, [])
+            (folder / "blobs" / "sha256-a-partial").write_bytes(b"x" * 600)
+            model_setup.check_space(1000)
+            with self.assertRaises(ValueError):
+                model_setup.check_space(1200)
 
     # 응답을 기다리는 중에도 바로 중지하고 연결을 닫는다.
     def test_cancel(self):

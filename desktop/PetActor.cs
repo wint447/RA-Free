@@ -24,6 +24,7 @@ sealed class PetActor {
     string mood="idle";
     int preview=-1;
     bool paused;
+    static readonly string[] Sides={"LegNear","LegFar","SideArmNear","SideArmFar"};
     static readonly string[] Moods={"wave","think","talk","done","smile","sit","error"};
 
     // 그림과 저장한 캐릭터 선택을 읽고 전체 움직임의 기준점을 발밑에 둔다.
@@ -60,12 +61,13 @@ sealed class PetActor {
             ((UIElement)pet.FindName("Eyes")).RenderTransform,((UIElement)pet.FindName("Upper")).RenderTransform})
             foreach(var property in new[]{ScaleTransform.ScaleYProperty,RotateTransform.AngleProperty,TranslateTransform.YProperty})
                 if(property.OwnerType==part.GetType()) part.BeginAnimation(property,null);
+        foreach(string name in Sides) Turn(name).BeginAnimation(RotateTransform.AngleProperty,null);
     }
 
     // 다시 표시되면 현재 대화 상태에 맞는 동작부터 이어간다.
     public void Resume(string next) { paused=false; preview=-1; Play(next); idle.Start(); }
 
-    // 내장 캐릭터는 걷는 쪽으로 몸을 돌리고 발을 번갈아 든다. 개인 스킨은 위치만 옮긴다.
+    // 내장 캐릭터는 걷는 쪽을 보는 옆모습으로 바꿔 팔다리를 젓는다. 개인 스킨은 전체를 뒤뚱거리며 걷는다.
     public void Walk(bool right) {
         Play("walk");
         // 꼬리가 뒤로 가도록 오른쪽으로 걸을 때만 뒤집는다.
@@ -174,11 +176,15 @@ sealed class PetActor {
             case "tilt": Pose(22,-22,11,"eyes",false); To(tilt,RotateTransform.AngleProperty,3,0.4); hold=1.8; break;
             case "walk":
                 Pose(22,-22,0,"eyes",false);
-                if(basic.Visibility!=Visibility.Visible) break;
-                Sway(Foot("FootL"),TranslateTransform.YProperty,0,-6,0.24);
-                Sway(Foot("FootR"),TranslateTransform.YProperty,-6,0,0.24);
-                Sway(Turn("ArmL"),RotateTransform.AngleProperty,5,40,0.24);
-                Sway(Turn("ArmR"),RotateTransform.AngleProperty,-5,-40,0.24);
+                Sway(lift,TranslateTransform.YProperty,0,-4,0.15);
+                if(basic.Visibility!=Visibility.Visible) { Sway(tilt,RotateTransform.AngleProperty,-4,4,0.24); break; }
+                See("Stand",false);
+                See("Upper",false);
+                See("Side",true);
+                Sway(Turn("LegNear"),RotateTransform.AngleProperty,-20,20,0.3);
+                Sway(Turn("LegFar"),RotateTransform.AngleProperty,20,-20,0.3);
+                Sway(Turn("SideArmNear"),RotateTransform.AngleProperty,32,-32,0.3);
+                Sway(Turn("SideArmFar"),RotateTransform.AngleProperty,-32,32,0.3);
                 break;
             case "drag": Pose(120,-120,0,"eyes",false); Sway(tilt,RotateTransform.AngleProperty,-3,3,0.3); break;
             case "sit":
@@ -199,6 +205,8 @@ sealed class PetActor {
         To(lift,TranslateTransform.YProperty,0,0.2);
         To(Foot("FootL"),TranslateTransform.YProperty,0,0.15);
         To(Foot("FootR"),TranslateTransform.YProperty,0,0.15);
+        // 숨은 옆모습이 계속 움직이며 CPU를 쓰지 않게 멈춘다.
+        foreach(string name in Sides) Turn(name).BeginAnimation(RotateTransform.AngleProperty,null);
     }
 
     // 내장 캐릭터의 팔과 고개 각도, 표정과 앉은 다리를 맞춘다.
@@ -211,6 +219,8 @@ sealed class PetActor {
         See("Sad",face=="sad");
         See("Mouth",face!="sad");
         See("Stand",!sit);
+        See("Upper",true);
+        See("Side",false);
         See("Sit",sit);
         To(((UIElement)pet.FindName("Upper")).RenderTransform,TranslateTransform.YProperty,sit ? 7 : 0,0.25);
     }

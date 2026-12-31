@@ -44,6 +44,34 @@
           <Rectangle.RenderTransform><RotateTransform Angle="-22" CenterX="6.5" CenterY="6.5"/></Rectangle.RenderTransform>
         </Rectangle>
       </Canvas>
+      <Canvas Name="Side" Visibility="Hidden" Canvas.Top="-3">
+        <Rectangle Name="SideArmFar" Canvas.Left="57" Canvas.Top="84" Width="13" Height="27" RadiusX="6.5" RadiusY="6.5" Fill="#6CC9BC" Stroke="#192443" StrokeThickness="3">
+          <Rectangle.RenderTransform><RotateTransform CenterX="6.5" CenterY="6.5"/></Rectangle.RenderTransform>
+        </Rectangle>
+        <Path Name="LegFar" Data="M57,103 L57,111 Q44,111 44,118 Q44,121 48,121 L65,121 Q71,121 71,115 L71,103Z" Fill="#6CC9BC" Stroke="#192443" StrokeThickness="3" StrokeLineJoin="Round">
+          <Path.RenderTransform><RotateTransform CenterX="64" CenterY="102"/></Path.RenderTransform>
+        </Path>
+        <Path Name="LegNear" Data="M57,103 L57,111 Q44,111 44,118 Q44,121 48,121 L65,121 Q71,121 71,115 L71,103Z" Fill="#A0F7DA" Stroke="#192443" StrokeThickness="3" StrokeLineJoin="Round">
+          <Path.RenderTransform><RotateTransform CenterX="64" CenterY="102"/></Path.RenderTransform>
+        </Path>
+        <Ellipse Canvas.Left="41" Canvas.Top="66" Width="45" Height="48" Fill="#60D0CC" Stroke="#192443" StrokeThickness="3"/>
+        <Path Data="M46,84 Q56,82 57,95 Q57,107 51,108 Q41,98 46,84Z" Fill="#E8FFFA"/>
+        <Rectangle Name="SideArmNear" Canvas.Left="57" Canvas.Top="84" Width="13" Height="27" RadiusX="6.5" RadiusY="6.5" Fill="#A0F7DA" Stroke="#192443" StrokeThickness="3">
+          <Rectangle.RenderTransform><RotateTransform CenterX="6.5" CenterY="6.5"/></Rectangle.RenderTransform>
+        </Rectangle>
+        <Path Data="M36,36 Q34,18 38,10 Q51,14 58,28Z" Fill="#7FDCCB" Stroke="#192443" StrokeThickness="3.5" StrokeLineJoin="Round"/>
+        <Path Data="M19,56 C18,36 36,26 60,26 C88,26 106,38 106,58 C106,80 86,89 60,89 C34,89 20,78 19,56Z" Stroke="#192443" StrokeThickness="3.5">
+          <Path.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#D0FFE9" Offset="0"/><GradientStop Color="#57D7CF" Offset="1"/>
+          </LinearGradientBrush></Path.Fill>
+        </Path>
+        <Path Data="M62,33 Q62,16 72,8 Q88,17 92,38 Q78,42 62,33Z" Fill="#C4FBE5" Stroke="#192443" StrokeThickness="3.5" StrokeLineJoin="Round"/>
+        <Path Data="M69,32 Q69,22 74,17 Q82,24 84,34 Q76,36 69,32Z" Fill="#537090"/>
+        <Path Data="M23,44 Q26,41 34,41 L50,41 Q64,41 64,59 Q64,78 50,78 L32,78 Q26,77 24,72 Q20,58 23,44Z" Fill="#17263F"/>
+        <Ellipse Canvas.Left="33" Canvas.Top="50" Width="8" Height="15" Fill="#B2FFF1"/>
+        <Path Data="M25,68 Q29,72 34,68" Stroke="#DFFFFF" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+        <Path Data="M46,68 H52" Stroke="#FF9DA7" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+      </Canvas>
       <Canvas Name="Sit" Visibility="Hidden">
         <Ellipse Canvas.Left="32" Canvas.Top="105" Width="24" Height="17" Fill="#A0F7DA" Stroke="#192443" StrokeThickness="3"/>
         <Ellipse Canvas.Left="68" Canvas.Top="105" Width="24" Height="17" Fill="#A0F7DA" Stroke="#192443" StrokeThickness="3"/>
