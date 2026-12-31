@@ -32,6 +32,18 @@ class PackageTests(unittest.TestCase):
         self.assertTrue(package.exists())
         self.assertFalse(list(self.base.glob(".publish-*")))
 
+    def test_release_info(self):
+        import json
+        build.release_info(self.base, "0.3.3", 701, "b"*64)
+        path = self.base / "release.json"
+        info = json.loads(path.read_text("utf8"))
+        self.assertEqual((info["product"], info["version"], info["size"], info["sha256"]),
+                         ("AIPet", "0.3.3", 701, "b"*64))
+        self.assertTrue(info["notes"].strip())
+        build.release_info(self.base, "0.3.4", 705, "c"*64)
+        self.assertEqual(json.loads(path.read_text("utf8"))["version"], "0.3.4")
+        self.assertEqual(list(self.base.iterdir()), [path])
+
     def test_release_audit(self):
         source = self.base / "release"
         source.mkdir()

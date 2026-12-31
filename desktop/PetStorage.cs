@@ -8,10 +8,16 @@ using Forms=System.Windows.Forms;
 
 // 내장 엔진을 정지할 때와 모델 경로를 전환할 때 같은 잠금을 사용한다.
 static partial class PetOllama {
+    // 확인이 끝나지 않은 새 모델 폴더
     static string pending;
+
+    // 사용자가 고른 모델 폴더를 적어 두는 파일
     static string Location { get { return PetPaths.File("aipet-model-location.txt"); } }
+
+    // 기본 위치가 아닌 모델 폴더를 쓰는지 알려준다.
     public static bool CustomStorage { get { return File.Exists(Location); } }
 
+    // 지금 설정된 모델 폴더를 돌려준다.
     static string Configured() {
         return CustomStorage ? File.ReadAllText(Location).Trim() : PetPaths.File("models");
     }
@@ -23,6 +29,8 @@ static partial class PetOllama {
         return Path.IsPathRooted(path) && name!=null && RegexName(name) && File.Exists(marker)
             && (File.GetAttributes(path)&FileAttributes.ReparsePoint)==0 && File.ReadAllText(marker)==name;
     }
+
+    // AIPet이 만든 모델 폴더 이름인지 확인한다.
     static bool RegexName(string name) {
         return System.Text.RegularExpressions.Regex.IsMatch(name,@"^AIPet-models-[0-9a-f]{32}$");
     }
@@ -37,6 +45,7 @@ static partial class PetOllama {
         } finally { if(File.Exists(tmp)) File.Delete(tmp); }
     }
 
+    // 모델 폴더 전환, 초기화와 삭제를 처리한다. 실패하면 이전 위치로 돌아간다.
     public static string Manage(string op,string parent,string model,PetSetupInfo info) {
         lock(gate) {
             if(!PetPaths.Packaged || closed) throw new InvalidOperationException("설치판 또는 포터블판에서 사용하세요.");
@@ -129,6 +138,7 @@ sealed partial class PetSettings {
         }
     }
 
+    // 선택한 프로젝트의 벡터를 갱신한다. 진행 중에 누르면 중지한다.
     async Task UpdateVectors() {
         if(indexing!=null) {
             vectors.IsEnabled=false;

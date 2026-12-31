@@ -193,6 +193,8 @@ class PetFlow {
         await Wait(()=>models.IsEnabled,"settings saved");
         Check((string)models.SelectedItem=="a:1","settings change");
         var content=(FrameworkElement)settings.Content;
+        Check(((TextBlock)content.FindName("Version")).Text.Contains(assembly.GetName().Version.ToString(3)),"update version");
+        Check(!((Button)content.FindName("ApplyUpdate")).IsEnabled,"development update disabled");
         var vectors=(Button)content.FindName("Vectors");
         var vectorStatus=(TextBlock)content.FindName("VectorStatus");
         var projects=(ComboBox)content.FindName("VectorProjects");

@@ -22,6 +22,7 @@ sealed class AIPet : Window {
     readonly PetActor actor;
     readonly PetOptions options=new PetOptions(PetPaths.Data);
     readonly PetWalker walker;
+    readonly DispatcherTimer updateClock=new DispatcherTimer { Interval=TimeSpan.FromHours(1) };
     readonly DispatcherTimer watch=new DispatcherTimer { Interval=TimeSpan.FromSeconds(1.5) };
     static readonly string[] Labels={"말풍선 열기/접기","말풍선 초기화","캐릭터 바꾸기","산책","자리 고정","위치 초기화","숨기기","기억 관리","설정","종료"};
     Point anchor;
@@ -313,6 +314,13 @@ sealed class AIPet : Window {
         bubble.Toggle();
     }
 
+    // 자동 확인은 알림만 표시한다. 사용자가 설정에서 승인할 때까지 설치 파일을 받지 않는다.
+    async void CheckRelease() {
+        await PetUpdate.Check(true,text=>{
+            if(tray!=null && tray.Visible) tray.ShowBalloonTip(5000,"AIPet 업데이트",text+" · 설정에서 확인하세요.",Forms.ToolTipIcon.Info);
+        });
+    }
+
     // 천천히 움직이는 대기 상태와 트레이 메뉴를 준비한다.
     void StartPet() {
         actor.Start();
@@ -322,6 +330,13 @@ sealed class AIPet : Window {
         tray=new Forms.NotifyIcon { Icon=System.Drawing.Icon.ExtractAssociatedIcon(typeof(PetPaths).Assembly.Location) ?? System.Drawing.SystemIcons.Application,Text="AIPet",ContextMenuStrip=menu,Visible=true };
         menu.Opening+=(s,e)=>{ foreach(Forms.ToolStripMenuItem item in menu.Items) item.Checked=Checked(item.Text); };
         tray.DoubleClick+=(s,e)=>Talk();
+        if(PetPaths.Installed) {
+            tray.BalloonTipClicked+=(s,e)=>OpenSettings();
+            updateClock.Tick+=(s,e)=>CheckRelease();
+            updateClock.Start();
+            Closed+=(s,e)=>updateClock.Stop();
+            CheckRelease();
+        }
         if(options["walk"]) walker.Wait();
         watch.Start();
     }
@@ -347,6 +362,10 @@ sealed class AIPet : Window {
         if(problem!=null) {
             if(args.Length==0) MessageBox.Show(problem,"AIPet 시작 오류");
             return 2;
+        }
+        if(PetPaths.Installed && args.Length==0 && File.Exists(Path.Combine(PetPaths.Program,"AIPet.pending"))) {
+            MessageBox.Show("업데이트가 완료되지 않았습니다. 설치 파일을 같은 위치에 다시 실행하면 이전 상태를 복구합니다.","AIPet 업데이트 복구");
+            return 3;
         }
         var app=new Application { ShutdownMode=ShutdownMode.OnMainWindowClose };
         var window=new AIPet();

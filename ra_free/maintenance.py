@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
+import time
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -28,6 +29,19 @@ class NewerDatabase(ValueError):
 # 폴더 이름에 쓸 겹치지 않는 시각을 만든다.
 def stamp():
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+
+
+# 시각 이름의 보관 폴더를 만든다. Windows 시계가 아직 바뀌지 않아 이름이 겹치면 잠시 뒤 다시 만든다.
+def dated_folder(parent, prefix):
+    parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(100):
+        folder = parent / (prefix + stamp())
+        try:
+            folder.mkdir()
+            return folder
+        except FileExistsError:
+            time.sleep(0.01)
+    raise FileExistsError("백업 폴더를 만들지 못했습니다.")
 
 
 # 비정상 종료로 남은 저널을 먼저 정리해야 읽기 전용 복사가 된다.
@@ -66,8 +80,7 @@ def trial(path):
 
 # 업데이트 전의 DB와 설정을 한 폴더에 보관하고 오래된 업데이트 보관본만 정리한다.
 def snapshot(data):
-    folder = data / "backups" / ("update-" + stamp())
-    folder.mkdir(parents=True)
+    folder = dated_folder(data / "backups", "update-")
     copy_db(data / NAME, folder / NAME)
     for file in setting_files(data):
         shutil.copy2(file, folder / file.name)
@@ -79,8 +92,7 @@ def snapshot(data):
 # 보관본을 확인하고 현재 상태도 따로 보관한 뒤 DB와 설정을 같은 시점으로 되돌린다.
 def restore(folder, data):
     check(folder / NAME)
-    kept = data / "backups" / ("before-restore-" + stamp())
-    kept.mkdir(parents=True)
+    kept = dated_folder(data / "backups", "before-restore-")
     if (data / NAME).is_file():
         try:
             copy_db(data / NAME, kept / NAME)
@@ -154,7 +166,7 @@ def take(source, data):
             raise ValueError("가져온 내용이 원본과 다릅니다. 포터블판을 종료하고 다시 시도하세요.")
         for file in setting_files(source):
             # 포터블판과 설치판이 같은 외장 모델 폴더를 동시에 관리하지 않게 한다.
-            if file.name == "aipet-model-location.txt":
+            if file.name in {"aipet-model-location.txt", "aipet-update.txt"}:
                 continue
             if not (data / file.name).exists():
                 shutil.copy2(file, data / file.name)

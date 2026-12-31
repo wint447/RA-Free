@@ -17,6 +17,8 @@ import uuid
 import winreg
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from ra_free.maintenance import fingerprint
 spec = importlib.util.spec_from_file_location("package_build", ROOT / "packaging" / "build.py")
 build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build)
@@ -202,7 +204,11 @@ def failure(base, files):
         same()
         home.run(files["broken"], ok=False)
         same()
+        rows = fingerprint(home.db)
         home.run(files["late"], ok=False)
+        # 교체 뒤의 실패는 백업에서 복원하므로 파일 바이트 대신 모든 표의 내용을 비교한다.
+        assert fingerprint(home.db) == rows and home.mark() == "원본"
+        before = home.db.read_bytes()
         same()
         assert home.value("Uninstall\\AIPet", "DisplayVersion") == "0.1.0"
         with open(home.program / "app" / "main.py", "rb"):

@@ -100,6 +100,7 @@ sealed class Choice {
 
 // 화면과 무관하게 설치, 업데이트, 복구와 제거를 처리한다. 바꾸기 전에 모두 검사하고 실패하면 되돌린다.
 sealed class Installer {
+    const string Pending="AIPet.pending";
     const string List="AIPet.files", Mark="AIPet.version", Kept="AIPet.snapshot", Mode="AIPet.mode", Exe="AIPet.exe";
     public readonly Places Places;
     public readonly string Version;
@@ -232,7 +233,7 @@ sealed class Installer {
                     entry.ExtractToFile(place);
                     names.Add(name);
                 }
-                names.AddRange(new[]{Mark,Kept,List});
+                names.AddRange(new[]{Mark,Kept,List,Pending});
                 File.WriteAllText(Path.Combine(folder,Mark),Version);
                 File.WriteAllLines(Path.Combine(folder,List),names,new UTF8Encoding(false));
             }
@@ -313,6 +314,47 @@ sealed class Installer {
         }
     }
 
+    // 교체 직전 새 폴더에 복구 정보를 기록한다. 정상 검사 후 마지막으로 지운다.
+    void Journal(string fresh,string target,string snapshot,Dictionary<string,object> before,Dictionary<string,object> trial) {
+        string json=new JavaScriptSerializer().Serialize(new {
+            fromVersion=VersionOf(target), toVersion=Version,
+            schemaBefore=before==null ? null : before["revision"],
+            schemaAfter=trial==null ? null : trial["head"],
+            backup=snapshot==null ? "" : Path.GetFileName(snapshot)
+        });
+        if(snapshot!=null) File.WriteAllText(Path.Combine(snapshot,"versions.json"),json);
+        using(var stream=new FileStream(Path.Combine(fresh,Pending),FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
+            byte[] bytes=Encoding.UTF8.GetBytes(json);
+            stream.Write(bytes,0,bytes.Length);
+            stream.Flush(true);
+        }
+    }
+
+    // 설치가 끊긴 상태에서는 원본 백업을 확인할 때까지 보관 폴더를 덮어쓰지 않는다.
+    void Recover(string target,string previous,string fresh) {
+        string journal=Path.Combine(target,Pending);
+        if(!File.Exists(journal)) return;
+        if(!Owned(target) || !Owned(previous)) throw new SetupError("복구할 이전 프로그램을 찾지 못했습니다. 보관 폴더를 확인하세요.");
+        Quiet(target);
+        string text=File.ReadAllText(journal);
+        var data=new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(text);
+        if(data["fromVersion"]!=VersionOf(previous) || data["toVersion"]!=VersionOf(target))
+            throw new SetupError("복구 기록과 설치된 버전이 다릅니다. 보관 폴더를 유지합니다.");
+        string snapshot=null, name=data["backup"];
+        if(name!="") {
+            if(!name.StartsWith("update-") || name!=Path.GetFileName(name) || name.IndexOfAny(Path.GetInvalidFileNameChars())>=0)
+                throw new SetupError("업데이트 백업 이름을 확인하세요.");
+            snapshot=Path.Combine(Places.Data,"backups",name);
+            if(!File.Exists(Path.Combine(snapshot,"ra_free.db")) ||
+               File.ReadAllText(Path.Combine(snapshot,"versions.json"))!=text)
+                throw new SetupError("업데이트 백업이 없거나 일치하지 않습니다.");
+        }
+        report("중단된 업데이트를 복구하고 있습니다…");
+        Clear(fresh);
+        Undo(target,previous,fresh,true,snapshot);
+        Clear(fresh);
+    }
+
     // 새로 설치하거나 업데이트한다. 폴더를 바꾸기 전의 실패는 기존 설치에 영향을 주지 않는다.
     public string Install(Choice choice) {
         string old=Registered(), target=Checked(choice.Folder), previous=Previous(target), fresh=target+".new";
@@ -320,6 +362,7 @@ sealed class Installer {
         if(!Directory.Exists(target) && Directory.Exists(previous) && Owned(previous)) Move(previous,target);
         if(old!=null && !Same(old.TrimEnd('\\'),target) && Owned(old))
             throw new SetupError("이미 다른 위치에 설치되어 있습니다. 먼저 제거하거나 같은 위치를 사용하세요.\n"+old);
+        Recover(target,previous,fresh);
         bool update=Owned(target);
         Version now, next;
         if(update && System.Version.TryParse(VersionOf(target),out now) && System.Version.TryParse(Version,out next) && now>next)
@@ -328,6 +371,7 @@ sealed class Installer {
         if(source!=null && HasData) throw new SetupError("이 PC에 저장된 대화가 이미 있어 포터블판을 가져올 수 없습니다.");
         if(source!=null && Running(Path.GetDirectoryName(source))) throw new SetupError("포터블판 AIPet이 실행 중입니다. 종료한 뒤 다시 시도하세요.");
         string snapshot=null, moved="";
+        Dictionary<string,object> before=null,trial=null;
         bool created=!Directory.Exists(Places.Data), swapped=false;
         try {
             Clear(fresh);
@@ -339,15 +383,19 @@ sealed class Installer {
                 report("대화 기록을 시험 변환하는 중…");
                 long size=new FileInfo(Path.Combine(Places.Data,"ra_free.db")).Length;
                 Space(Places.Data,size*3+50000000);
-                Data(fresh,"trial");
+                before=Data(fresh,"check");
+                trial=Data(fresh,"trial");
                 report("대화 기록과 설정을 백업하는 중…");
                 snapshot=(string)Data(fresh,"snapshot")["folder"];
             }
             report("프로그램을 교체하는 중…");
             if(update) {
+                Journal(fresh,target,snapshot,before,trial);
                 Clear(previous);
                 Move(target,previous);
-                if(snapshot!=null) File.WriteAllText(Path.Combine(previous,Kept),snapshot);
+                try {
+                    if(snapshot!=null) File.WriteAllText(Path.Combine(previous,Kept),snapshot);
+                } catch { Move(previous,target); throw; }
             } else if(Directory.Exists(target)) Directory.Delete(target);
             try { Move(fresh,target); } catch(SetupError) { if(update) Move(previous,target); throw; }
             swapped=true;
@@ -356,7 +404,17 @@ sealed class Installer {
                 var rows=Data(target,"take",source);
                 moved="\n가져온 내용: 대화 "+rows["sessions"]+"개, 메시지 "+rows["messages"]+"개, 기억 "+rows["memories"]+"개, 프로젝트 "+rows["projects"]+"개"+(true.Equals(rows["models"]) ? ", AI 모델" : "");
             }
-            if(HasData) Data(target,"upgrade");
+            if(HasData) {
+                Data(target,"upgrade");
+                var checkedDB=Data(target,"check");
+                if(!Object.Equals(checkedDB["revision"],checkedDB["head"]) ||
+                   (trial!=null && !Object.Equals(checkedDB["revision"],trial["head"])))
+                    throw new SetupError("시험한 DB 구조와 적용 결과가 다릅니다.");
+            }
+            if(update) {
+                Probe(target);
+                File.Delete(Path.Combine(target,Pending));
+            }
         } catch(Exception ex) {
             if(swapped) Undo(target,previous,fresh,update,snapshot);
             try { Clear(fresh); } catch(Exception) { /* 다음 설치 때 다시 정리한다. */ }
@@ -377,13 +435,13 @@ sealed class Installer {
     // 교체 뒤 실패하면 프로그램과 DB를 업데이트 전으로 돌린다.
     void Undo(string target,string previous,string fresh,bool update,string snapshot) {
         report("이전 버전으로 되돌리는 중…");
+        if(update && snapshot!=null) {
+            // 스키마가 같아도 실패한 작업이 내용을 바꿨을 수 있다.
+            Data(previous,"restore",snapshot);
+            Data(previous,"check");
+        }
         Move(target,fresh);
-        if(!update) return;
-        Move(previous,target);
-        int code;
-        if(snapshot==null) return;
-        Data(target,"check",null,out code);
-        if(code!=0) Data(target,"restore",snapshot);
+        if(update) Move(previous,target);
     }
 
     // 고른 폴더에서 포터블판의 data 위치를 찾는다.
@@ -435,6 +493,9 @@ sealed class Installer {
     public string Back(string target) {
         string previous=Previous(target), hold=target+".swap", note=Path.Combine(previous,Kept);
         if(!Owned(previous)) throw new SetupError("보관된 이전 버전이 없습니다.");
+        // 복구 기록이 보관본에 남으면 나중에 옛 백업으로 새 대화를 덮어쓸 수 있다.
+        if(File.Exists(Path.Combine(target,Pending)) || File.Exists(Path.Combine(previous,Pending)))
+            throw new SetupError("업데이트가 중간에 멈춘 상태입니다. 설치 파일을 다시 실행해 먼저 복구하세요.");
         Quiet(target);
         bool restore=BackNeedsRestore(target);
         string snapshot=File.Exists(note) ? File.ReadAllText(note).Trim() : "";
@@ -456,7 +517,7 @@ sealed class Installer {
         if(!Directory.Exists(Places.Data)) return new string[0];
         return Directory.EnumerateFileSystemEntries(Places.Data).Where(x=>{
             string name=Path.GetFileName(x).ToLowerInvariant();
-            return name.StartsWith("ra_free.db") || name.StartsWith("aipet-") || name==".env" || name=="skins" || name=="logs" || name=="backups" || name=="models" || name=="ollama";
+            return name.StartsWith("ra_free.db") || name.StartsWith("aipet-") || name==".env" || name=="skins" || name=="logs" || name=="backups" || name=="models" || name=="ollama" || name=="updates" || name=="update-checked.txt";
         }).ToArray();
     }
 

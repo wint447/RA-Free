@@ -8,6 +8,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from alembic import command
 from alembic.config import Config
@@ -115,12 +116,18 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual([p.name for p in self.saved("update-*")], names[-m.KEEP:])
         self.assertEqual(len(self.saved("ra_free-user.db")), 1)
 
+    # 시계가 같은 값을 돌려줘도 백업이 실패하거나 덮어쓰지 않는다.
+    def test_same_clock(self):
+        with patch.object(m, "stamp", side_effect=["1", "1", "1", "2"]):
+            names = [m.dated_folder(self.data / "backups", "update-").name for _ in range(2)]
+        self.assertEqual(names, ["update-1", "update-2"])
+
     def test_take_portable_data(self):
         source = self.base / "portable" / "data"
         source.mkdir(parents=True)
         initialize(source / m.NAME)
         self.sql(source / m.NAME, "INSERT INTO settings(key, value) VALUES('표시', '포터블')")
-        for name in ("aipet-options.txt", "skins/AIPet.png", "backups/edits/원본.bak", "models/blobs/sha256-1", "logs/app.log"):
+        for name in ("aipet-options.txt", "aipet-update.txt", "skins/AIPet.png", "backups/edits/원본.bak", "models/blobs/sha256-1", "logs/app.log"):
             (source / name).parent.mkdir(parents=True, exist_ok=True)
             (source / name).write_text(name, "utf8")
         before = {p: p.read_bytes() for p in source.rglob("*") if p.is_file()}

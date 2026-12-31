@@ -57,6 +57,7 @@ sealed partial class PetSettings : Window {
         again.Click+=async (s,e)=>await Inspect();
         ((Button)view.FindName("Logs")).Click+=(s,e)=>OpenLogs();
         BindVectors();
+        BindUpdates();
         setup=new PetSetup(Inspect);
         Closing+=(s,e)=>{ if(Managing) e.Cancel=true; };
         ((StackPanel)view.FindName("Setup")).Children.Add(setup);

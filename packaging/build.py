@@ -258,6 +258,20 @@ def publish(package, dist, digest):
         staging.unlink(missing_ok=True)
 
 
+def release_info(folder, version, size, digest):
+    """검증된 설치 파일을 게시한 다음에만 버전 목록을 원자적으로 교체한다."""
+    notes = (HERE / "release-notes.txt").read_text(encoding="utf8").strip()
+    if not notes or len(notes) > 2000:
+        raise SystemExit("배포 변경 사항은 1~2000자로 입력하세요.")
+    data = dict(product="AIPet", version=version, size=size, sha256=digest, notes=notes)
+    temp = folder / f".release-{uuid4().hex}.tmp"
+    try:
+        temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf8")
+        os.replace(temp, folder / "release.json")
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 # 배포 종류를 받아 임시 폴더에서 완성하고 검사를 통과한 결과만 dist에 놓는다.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -287,6 +301,8 @@ def main():
         replace(fresh, dist / name)
         publish(package, dist, digest)
         (dist / (package.name + ".sha256")).write_text(f"{digest}  {package.name}\n", encoding="ascii")
+        if mode == "installed":
+            release_info(dist, version, packed, digest)
     print(f"폴더    {dist / name}  ({size / 1e6:.0f} MB)")
     print(f"파일    {dist / package.name}  ({packed / 1e6:.0f} MB)")
     print(f"SHA-256 {digest}")
